@@ -43,10 +43,15 @@ DOC_DIR ?= $(PREFIX)/share/doc/mesh-audio
 ENABLE_SERVICE ?= 1
 SYSTEMCTL_USER_OK := $(shell command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 && echo 1 || echo 0)
 
+WINDOWS_TARGET ?= x86_64-pc-windows-msvc
+WINDOWS_OUT := $(ROOT)/target/$(WINDOWS_TARGET)/release
+WINDOWS_STAGE ?= $(ROOT)/dist/MeshAudio-windows-x86_64
+WINDOWS_ZIP ?= $(ROOT)/dist/MeshAudio-windows-x86_64.zip
 export ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME
 export PATH := $(if $(JAVA_HOME),$(JAVA_HOME)/bin:)$(PATH)
 
 .PHONY: all build build-daemon build-ui build-linux build-android android-native \
+	build-windows package-windows windows-check clean-windows \
 	install install-linux install-gui install-daemon install-docs install-android \
 	uninstall uninstall-linux uninstall-gui uninstall-daemon uninstall-android \
 	start-daemon stop-daemon restart-daemon status-daemon logs-daemon \
@@ -61,6 +66,9 @@ help:
 		'  make build                 build Linux daemon + GTK UI + Android debug APK' \
 		'  make build-linux           build Linux daemon and mesh-audio-ui' \
 		'  make build-android         cross-build Rust core, JNI lib, and APK' \
+		'  make build-windows         build Windows daemon + browser UI launcher' \
+		'  make package-windows       build Windows zip package with PowerShell installer' \
+		'  make windows-check         cargo check Windows target' \
 		'  make install               install Linux (GUI+daemon+systemd) + adb APK' \
 		'  make install-linux         install Linux GUI + daemon + systemd user unit' \
 		'  make install-gui           install mesh-audio-ui + desktop launcher + icon' \
@@ -138,6 +146,25 @@ android-native: check-android-tools
 
 build-android: android-native
 	cd "$(ANDROID_DIR)" && ./gradlew $(GRADLE_TASK) --no-daemon
+
+build-windows:
+	$(CARGO) build --release -p mesh-audio-windows --target $(WINDOWS_TARGET)
+
+windows-check:
+	$(CARGO) check -p mesh-audio-windows --target $(WINDOWS_TARGET)
+
+package-windows: build-windows
+	@rm -rf "$(WINDOWS_STAGE)" "$(WINDOWS_ZIP)"
+	@mkdir -p "$(WINDOWS_STAGE)" "$(dir $(WINDOWS_ZIP))"
+	cp "$(WINDOWS_OUT)/mesh-audio-windows.exe" "$(WINDOWS_OUT)/mesh-audio-ui.exe" "$(WINDOWS_STAGE)/"
+	cp "$(ROOT)/assets/branding/meshaudio.ico" "$(ROOT)/LICENSE" "$(ROOT)/DISCLAIMER.md" "$(WINDOWS_STAGE)/"
+	cp "$(PACKAGING_DIR)/../windows/install.ps1" "$(PACKAGING_DIR)/../windows/uninstall.ps1" "$(PACKAGING_DIR)/../windows/README-windows.txt" "$(WINDOWS_STAGE)/"
+	python3 "$(ROOT)/scripts/package-windows.py" "$(WINDOWS_STAGE)" "$(WINDOWS_ZIP)"
+	@echo "Packaged $(WINDOWS_ZIP)"
+
+clean-windows:
+	rm -rf "$(ROOT)/target/$(WINDOWS_TARGET)" "$(WINDOWS_STAGE)" "$(WINDOWS_ZIP)"
+
 
 install: install-linux install-android
 

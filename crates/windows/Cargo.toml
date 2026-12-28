@@ -1,0 +1,32 @@
+[package]
+name = "mesh-audio-windows"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/MrFastwind/mesh-audio"
+authors = ["MrFastwind"]
+
+[lib]
+name = "mesh_audio_windows"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mesh-audio-windows"
+path = "src/main.rs"
+
+[[bin]]
+name = "mesh-audio-ui"
+path = "src/ui.rs"
+
+[dependencies]
+mesh-audio-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }

@@ -1,6 +1,6 @@
 # MeshAudio
 
-Distributed local-network audio routing for Linux and Android. The trusted device
+Distributed local-network audio routing for Linux, Android, and Windows. The trusted device
 closest to a Bluetooth output/headset acts as the audio gateway; other devices
 stream local one-way audio to it over TCP.
 
@@ -84,6 +84,40 @@ fresh install; old `com.edgebt.app` paired devices are not migrated.
 About/version/AGPLv3 source link/disclaimer are in Settings and the shared dashboard About modal.
 Logs: in-app log view, `Share log`, logcat tag `MeshAudio`, and
 `/sdcard/Android/data/io.github.mrfastwind.meshaudio/files/logs/mesh-audio.log`.
+
+## Windows
+
+Windows build provides `mesh-audio-windows.exe` (Rust daemon + WASAPI loopback
+capture/render + loopback-only HTTP dashboard API) and `mesh-audio-ui.exe`
+(starts daemon if needed + opens default browser to `http://127.0.0.1:47102/`).
+
+```powershell
+# From Windows with Rust + MSVC build tools:
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+# unpack dist\MeshAudio-windows-x86_64.zip, then:
+powershell -ExecutionPolicy Bypass -File .\install.ps1 [-AutoStart]
+```
+
+From Linux repo build tooling:
+
+```sh
+make windows-check       # cargo check Windows target
+make build-windows       # requires Windows linker/toolchain
+make package-windows     # zip with PowerShell install/uninstall scripts + icon
+```
+
+Windows notes:
+- Audio capture uses WASAPI loopback of the default render device; gateway
+  playback renders to the Windows default output device. Pair/select the
+  Bluetooth headset as the Windows default playback device.
+- Bluetooth connect/disconnect is managed by Windows; daemon uses the system
+  default endpoint.
+- Dashboard HTTP API binds `127.0.0.1:47102` only. Allow UDP `47100` / TCP `47101`
+  in Windows Firewall for LAN peers.
+- Logs/state: `%LOCALAPPDATA%\MeshAudio\` (`mesh-audio.log`, `paired-*.list`).
+- Installer creates Start Menu shortcut; `-AutoStart` adds Startup shortcut;
+  `uninstall.ps1` removes app/shortcuts, optional `-RemoveData`.
+
 
 ## Linux install and systemd
 

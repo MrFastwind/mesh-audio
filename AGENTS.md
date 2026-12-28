@@ -51,6 +51,8 @@ Freeze API, protocol, and packet contracts before implementation. Update the rel
 
 - `crates/core/` - Rust core: packet encode/decode, election/state engine, C ABI. Keep platform-free.
 - `crates/linux/` - Linux daemon/adapter: UDP control + TCP audio transport, Unix-socket IPC control server, paired-device persistence, state-aware audio pipeline with native PipeWire virtual endpoints, `bluetoothctl`/noop BT driver, legacy Pulse CLI fallback, rotating file logs.
+- `crates/windows/` - Windows daemon/adapter (`mesh-audio-windows`): UDP control + TCP audio, WASAPI loopback capture + render, loopback HTTP dashboard API serving shared `ui.html`, browser launcher `mesh-audio-ui`, Windows paths/logging/paired files.
+- `packaging/windows/` - PowerShell build/install/uninstall scripts and Windows README.
 - `crates/linux-ui/` - WebKitGTK C shell `mesh-audio-ui` embedding `ui.html` dark dashboard; background IPC bridge to daemon. Android WebView loads same `ui.html` via JS bridge.
 - `android/` - Java Android app, JNI shim `src/main/cpp/mesh_audio_jni.c`, Gradle project.
 - `packaging/linux/` - systemd user unit, desktop launcher, env config templates.
@@ -73,6 +75,10 @@ make build
 make install-linux   # GUI + daemon + systemd user unit + desktop + env config
 make install
 make update
+# Windows:
+make windows-check
+make build-windows      # native Windows target/linker required
+make package-windows
 ```
 
 Linux service ops: `make start-daemon|stop-daemon|restart-daemon|status-daemon|logs-daemon|enable-daemon|disable-daemon`; `make uninstall-linux` removes GUI/daemon/desktop/unit (keeps config/state/logs). `ENABLE_SERVICE=0` installs unit without starting. Unit uses `~/.config/mesh-audio/mesh-audio.env` (`MESH_AUDIO_ARGS`); UI auto-detects `$XDG_RUNTIME_DIR/mesh-audio/control.sock`.
@@ -108,7 +114,7 @@ Linux audio pipeline: `--audio-driver pipewire` uses native PipeWire API and aut
 
 ## Platform requirements
 
-- Targets: Linux and Android. Core and Linux daemon are Rust; Android app is Java + C JNI shim over the Rust C ABI. No cross-platform runtime.
+- Targets: Linux, Android, and Windows. Core, Linux daemon, and Windows daemon/launcher are Rust; Android app is Java + C JNI shim over the Rust C ABI. No cross-platform runtime. Windows UI uses shared `ui.html` over loopback HTTP in default browser; Windows Bluetooth pairing/default endpoint is managed by Windows (WASAPI loopback/render).
 - Share core behavior; keep Bluetooth and audio integration platform-specific.
 
 ## Current state

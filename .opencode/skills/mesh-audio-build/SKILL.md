@@ -35,7 +35,19 @@ make uninstall-linux  # remove GUI/daemon/desktop/unit, keep config/state/logs
 make uninstall        # remove Linux install + adb uninstall app
 make update           # rebuild and reinstall all targets
 make clean            # remove cargo target + Gradle/jniLibs outputs
+# Windows:
+make windows-check    # cargo check mesh-audio-windows for Windows target
+make build-windows    # build mesh-audio-windows.exe + mesh-audio-ui.exe (needs Windows target linker)
+make package-windows  # build dist/MeshAudio-windows-x86_64.zip with packaging/windows/*
 ```
+
+Windows crate: `crates/windows` (`mesh-audio-windows` + `mesh-audio-ui`).
+Windows logs/state: `%LOCALAPPDATA%\MeshAudio\mesh-audio.log` and
+`paired-<device-id>.list`. Dashboard HTTP API binds `127.0.0.1:47102` and
+serves shared `crates/linux-ui/ui.html`; `mesh-audio-ui.exe` starts daemon if
+needed and opens default browser. WASAPI loopback captures default output while
+candidate; gateway renders to Windows default output endpoint. Build package on
+Windows with `powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1`.
 
 Options: `BUILD_TYPE=debug|release`, `PREFIX=~/.local`, `ENABLE_SERVICE=1|0`,
 `ANDROID_ABIS="arm64-v8a x86_64"`. APK output:

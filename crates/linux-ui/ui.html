@@ -273,14 +273,33 @@ const S = {
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const httpHost = !(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.edgebt)
+  && !(window.EdgeBridge && window.EdgeBridge.postMessage)
+  && /^https?:$/.test(location.protocol);
 function send(msg) {
   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.edgebt) {
     window.webkit.messageHandlers.edgebt.postMessage(msg);
   } else if (window.EdgeBridge && window.EdgeBridge.postMessage) {
     window.EdgeBridge.postMessage(msg);
+  } else if (httpHost) {
+    fetch('/api/command', { method:'POST', body: msg })
+      .then(r => r.text())
+      .then(resp => { if (window.edgebtCommandResult) window.edgebtCommandResult(true, resp); })
+      .catch(() => { if (window.edgebtCommandResult) window.edgebtCommandResult(false, 'daemon not reachable'); });
   }
 }
-function refresh() { if (!S.pending) { S.pending = true; send('refresh'); } }
+function refresh() {
+  if (S.pending) return;
+  S.pending = true;
+  if (httpHost) {
+    fetch('/api/refresh')
+      .then(r => r.json())
+      .then(d => window.edgebtApply(d.status || '', d.peers || '', d.logs || ''))
+      .catch(() => window.edgebtApply('', '', ''));
+    return;
+  }
+  send('refresh');
+}
 function toast(msg, type='info') {
   const el = document.createElement('div');
   el.className = 'toast ' + type;
