@@ -8,12 +8,3 @@ Icon=@APP_ID@
 Terminal=false
 StartupNotify=true
 Categories=AudioVideo;Audio;Network;
-Actions=RestartDaemon;StopDaemon;
-
-[Desktop Action RestartDaemon]
-Name=Restart MeshAudio daemon
-Exec=systemctl --user restart mesh-audio.service
-
-[Desktop Action StopDaemon]
-Name=Stop MeshAudio daemon
-Exec=systemctl --user stop mesh-audio.service

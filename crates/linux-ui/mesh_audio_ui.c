@@ -199,6 +199,27 @@ static gpointer ipc_worker_main(gpointer user_data) {
                 res->peers = peers;
                 res->logs = logs;
             }
+        } else if (g_strcmp0(job->command, "START_DAEMON") == 0) {
+            gchar *out_arg = NULL;
+            gchar *err_arg = NULL;
+            gint wait_status = 0;
+            GError *err = NULL;
+            gboolean ok = g_spawn_command_line_sync(
+                "systemctl --user start mesh-audio.service",
+                &out_arg, &err_arg, &wait_status, &err);
+            if (ok && !g_spawn_check_wait_status(wait_status, &err)) ok = FALSE;
+            if (!ok) {
+                res->ok = FALSE;
+                if (err_arg) g_strstrip(err_arg);
+                const char *detail = err_arg && err_arg[0] ? err_arg :
+                    (err && err->message ? err->message : "start daemon failed");
+                res->response = g_strdup(detail);
+            } else {
+                res->response = g_strdup("daemon start requested");
+            }
+            g_free(out_arg);
+            g_free(err_arg);
+            g_clear_error(&err);
         } else {
             if (ipc_command(job->path, job->command, &res->response) != 0) {
                 res->ok = FALSE;

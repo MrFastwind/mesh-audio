@@ -227,6 +227,7 @@
       <span class="status-gateway">Gateway: <strong id="status-gateway">None</strong></span>
     </div>
     <div class="status-right">
+      <button id="btn-stop-daemon" class="mini-btn" type="button" title="Stop MeshAudio daemon">Stop daemon</button>
       <button id="btn-about" class="mini-btn" type="button" title="About MeshAudio">About</button>
       <span id="indicator-dot" class="indicator"></span>
       <span id="indicator-label" class="indicator-label">Stopped</span>
@@ -381,6 +382,11 @@ function render() {
   $('label-start').textContent = running ? 'Stop' : 'Start';
   $('start-icon').textContent = running ? '■' : '▶';
   $('btn-promote').disabled = !connected || mode === 'OFF';
+  const daemonBtn = $('btn-stop-daemon');
+  if (daemonBtn) {
+    daemonBtn.textContent = connected ? 'Stop daemon' : 'Start daemon';
+    daemonBtn.title = connected ? 'Stop MeshAudio daemon' : 'Start MeshAudio daemon';
+  }
   const routingGroup = $('routing-group');
   routingGroup.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   const modeMeta = { AUTO:['Dynamic gateway',''], MANUAL:['Switch on promotion','manual'], OFF:['Routing disconnected','off'] };
@@ -629,6 +635,17 @@ window.edgebtCommandResult = function(ok, response) {
 // UI actions
 $('peer-dialog-close').addEventListener('click', closePeerDialog);
 $('btn-about').addEventListener('click', openAboutDialog);
+const linuxHost = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.edgebt);
+if (!linuxHost) $('btn-stop-daemon').style.display = 'none';
+$('btn-stop-daemon').addEventListener('click', () => {
+  if (!linuxHost) return;
+  if (S.connected) {
+    if (window.confirm && !window.confirm('Stop MeshAudio daemon? The dashboard will disconnect until the daemon is started again.')) return;
+    send('SHUTDOWN');
+  } else {
+    send('START_DAEMON');
+  }
+});
 $('about-close').addEventListener('click', closeAboutDialog);
 $('about-ok').addEventListener('click', closeAboutDialog);
 $('about-dialog').addEventListener('click', e => { if (e.target === $('about-dialog')) closeAboutDialog(); });
