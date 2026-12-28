@@ -3,8 +3,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-cargo build -p edge-bt-core
+cargo build -p mesh-audio-core
 cc -std=c11 -Wall -Wextra -I include tests/ffi_smoke.c \
-  -L target/debug -ledge_bt_core -Wl,-rpath,"$root/target/debug" \
-  -o /tmp/edge_bt_ffi_smoke
-/tmp/edge_bt_ffi_smoke
+  -L target/debug -lmesh_audio_core -Wl,-rpath,"$root/target/debug" \
+  -o /tmp/mesh_audio_ffi_smoke
+/tmp/mesh_audio_ffi_smoke

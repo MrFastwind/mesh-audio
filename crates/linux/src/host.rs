@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::process::{Command, Stdio};
 
-use edge_bt_core::{Addr, AudioRoutingMode, Host, LogLevel, PlayerCommand, Role, State, Status};
+use mesh_audio_core::{Addr, AudioRoutingMode, Host, LogLevel, PlayerCommand, Role, State, Status};
 
 use crate::audio::AudioPipeline;
 use crate::logging::Logger;
@@ -34,7 +34,7 @@ impl Host for LinuxHost {
     fn send_packet(&mut self, dst: &Addr, packet: &[u8]) -> Result<(), Status> {
         if !dst.is_broadcast()
             && packet.len() > 5
-            && packet[5] == edge_bt_core::protocol::MessageType::Audio as u8
+            && packet[5] == mesh_audio_core::protocol::MessageType::Audio as u8
         {
             let Some(addr) = to_socket_addr(dst) else {
                 return Err(Status::Invalid);
@@ -244,7 +244,6 @@ impl Host for LinuxHost {
             return;
         }
         self.last_emitted = Some(key);
-        self.audio.on_state(state, role, epoch);
         self.logger.log(
             LogLevel::Info,
             "state",
@@ -320,6 +319,8 @@ impl Host for LinuxHost {
         self.last_route = Some(key);
         self.audio
             .set_routing_enabled(routing_mode != AudioRoutingMode::Off);
+        let remote_gateway = role != Role::Gateway && gateway_id != 0;
+        self.audio.on_state(state, role, epoch, remote_gateway);
         let gateway_text = gateway
             .and_then(to_socket_addr)
             .map(|a| a.to_string())

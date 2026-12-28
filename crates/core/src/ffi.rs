@@ -10,7 +10,7 @@ use crate::engine::{
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EbtAddr {
+pub struct MeshAddr {
     pub family: u8,
     pub port: u16,
     pub addr: [u8; 16],
@@ -18,7 +18,7 @@ pub struct EbtAddr {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EbtConfig {
+pub struct MeshConfig {
     pub device_id: u32,
     pub control_port: u16,
     pub audio_port: u16,
@@ -33,24 +33,24 @@ pub struct EbtConfig {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EbtCallbacks {
+pub struct MeshCallbacks {
     pub user: *mut c_void,
     pub send_packet:
-        Option<unsafe extern "C" fn(*mut c_void, *const EbtAddr, *const u8, usize) -> c_int>,
+        Option<unsafe extern "C" fn(*mut c_void, *const MeshAddr, *const u8, usize) -> c_int>,
     pub bt_connect: Option<unsafe extern "C" fn(*mut c_void, *const u8) -> c_int>,
     pub bt_disconnect: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     pub bt_write_pcm:
         Option<unsafe extern "C" fn(*mut c_void, *const i16, usize, u8, u32) -> c_int>,
     pub state_changed: Option<unsafe extern "C" fn(*mut c_void, State, Role, u32)>,
     pub audio_route_changed:
-        Option<unsafe extern "C" fn(*mut c_void, State, Role, u32, *const EbtAddr, u32, u8)>,
+        Option<unsafe extern "C" fn(*mut c_void, State, Role, u32, *const MeshAddr, u32, u8)>,
     pub player_command: Option<unsafe extern "C" fn(*mut c_void, u8)>,
     pub log: Option<unsafe extern "C" fn(*mut c_void, LogLevel, *const c_char, *const c_char)>,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EbtSnapshot {
+pub struct MeshSnapshot {
     pub state: State,
     pub role: Role,
     pub epoch: u32,
@@ -63,7 +63,7 @@ pub struct EbtSnapshot {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EbtPeerInfo {
+pub struct MeshPeerInfo {
     pub device_id: u32,
     pub trusted: u8,
     pub join_requested: u8,
@@ -82,13 +82,13 @@ pub struct EbtPeerInfo {
 }
 
 struct CffiHost {
-    callbacks: EbtCallbacks,
+    callbacks: MeshCallbacks,
 }
 
 impl Host for CffiHost {
     fn send_packet(&mut self, dst: &Addr, packet: &[u8]) -> Result<(), Status> {
         let callback = self.callbacks.send_packet.ok_or(Status::Io)?;
-        let c_dst = EbtAddr {
+        let c_dst = MeshAddr {
             family: dst.family,
             port: dst.port,
             addr: dst.addr,
@@ -161,14 +161,14 @@ impl Host for CffiHost {
         routing_mode: AudioRoutingMode,
     ) {
         if let Some(callback) = self.callbacks.audio_route_changed {
-            let c_gateway = gateway.map(|dst| EbtAddr {
+            let c_gateway = gateway.map(|dst| MeshAddr {
                 family: dst.family,
                 port: dst.port,
                 addr: dst.addr,
             });
             let ptr = c_gateway
                 .as_ref()
-                .map(|a| a as *const EbtAddr)
+                .map(|a| a as *const MeshAddr)
                 .unwrap_or(ptr::null());
             unsafe {
                 callback(
@@ -212,7 +212,7 @@ impl Host for CffiHost {
 }
 
 #[allow(non_camel_case_types)]
-pub struct ebt_ctx {
+pub struct mesh_ctx {
     engine: Engine<CffiHost>,
 }
 
@@ -220,7 +220,7 @@ fn err(code: Status) -> c_int {
     code as c_int
 }
 
-unsafe fn addr_from_c(c: *const EbtAddr) -> Result<Addr, Status> {
+unsafe fn addr_from_c(c: *const MeshAddr) -> Result<Addr, Status> {
     if c.is_null() {
         return Err(Status::Invalid);
     }
@@ -233,10 +233,10 @@ unsafe fn addr_from_c(c: *const EbtAddr) -> Result<Addr, Status> {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_create(
-    cfg: *const EbtConfig,
-    cb: *const EbtCallbacks,
-    out: *mut *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_create(
+    cfg: *const MeshConfig,
+    cb: *const MeshCallbacks,
+    out: *mut *mut mesh_ctx,
 ) -> c_int {
     if cfg.is_null() || cb.is_null() || out.is_null() {
         return err(Status::Invalid);
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn ebt_create(
     };
     match Engine::new(config, CffiHost { callbacks: cb }) {
         Ok(engine) => {
-            let ctx = Box::new(ebt_ctx { engine });
+            let ctx = Box::new(mesh_ctx { engine });
             *out = Box::into_raw(ctx);
             err(Status::Ok)
         }
@@ -266,14 +266,14 @@ pub unsafe extern "C" fn ebt_create(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_destroy(ctx: *mut ebt_ctx) {
+pub unsafe extern "C" fn mesh_destroy(ctx: *mut mesh_ctx) {
     if !ctx.is_null() {
         drop(Box::from_raw(ctx));
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_up(ctx: *mut ebt_ctx) -> c_int {
+pub unsafe extern "C" fn mesh_up(ctx: *mut mesh_ctx) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn ebt_up(ctx: *mut ebt_ctx) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_down(ctx: *mut ebt_ctx) -> c_int {
+pub unsafe extern "C" fn mesh_down(ctx: *mut mesh_ctx) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -295,7 +295,7 @@ pub unsafe extern "C" fn ebt_down(ctx: *mut ebt_ctx) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_tick(ctx: *mut ebt_ctx, now_us: u64) -> c_int {
+pub unsafe extern "C" fn mesh_tick(ctx: *mut mesh_ctx, now_us: u64) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -306,9 +306,9 @@ pub unsafe extern "C" fn ebt_tick(ctx: *mut ebt_ctx, now_us: u64) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_recv_packet(
-    ctx: *mut ebt_ctx,
-    src: *const EbtAddr,
+pub unsafe extern "C" fn mesh_recv_packet(
+    ctx: *mut mesh_ctx,
+    src: *const MeshAddr,
     packet: *const u8,
     len: usize,
     now_us: u64,
@@ -335,8 +335,8 @@ pub unsafe extern "C" fn ebt_recv_packet(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_on_bt_link(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_on_bt_link(
+    ctx: *mut mesh_ctx,
     connected: u8,
     endpoint: *const u8,
     rssi_dbm: i8,
@@ -363,8 +363,8 @@ pub unsafe extern "C" fn ebt_on_bt_link(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_on_endpoint_changed(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_on_endpoint_changed(
+    ctx: *mut mesh_ctx,
     endpoint: *const u8,
     now_us: u64,
 ) -> c_int {
@@ -383,8 +383,8 @@ pub unsafe extern "C" fn ebt_on_endpoint_changed(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_on_location(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_on_location(
+    ctx: *mut mesh_ctx,
     x_cm: i32,
     y_cm: i32,
     z_cm: i32,
@@ -401,8 +401,8 @@ pub unsafe extern "C" fn ebt_on_location(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_on_signal(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_on_signal(
+    ctx: *mut mesh_ctx,
     peer_id: u32,
     rssi_dbm: i8,
     quality_pct: u8,
@@ -418,8 +418,8 @@ pub unsafe extern "C" fn ebt_on_signal(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_on_capture_pcm(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_on_capture_pcm(
+    ctx: *mut mesh_ctx,
     samples: *const i16,
     frames: usize,
     channels: u8,
@@ -448,7 +448,7 @@ pub unsafe extern "C" fn ebt_on_capture_pcm(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_get_snapshot(ctx: *const ebt_ctx, out: *mut EbtSnapshot) -> c_int {
+pub unsafe extern "C" fn mesh_get_snapshot(ctx: *const mesh_ctx, out: *mut MeshSnapshot) -> c_int {
     let Some(ctx) = ctx.as_ref() else {
         return err(Status::Invalid);
     };
@@ -456,7 +456,7 @@ pub unsafe extern "C" fn ebt_get_snapshot(ctx: *const ebt_ctx, out: *mut EbtSnap
         return err(Status::Invalid);
     }
     let snap = ctx.engine.snapshot();
-    *out = EbtSnapshot {
+    *out = MeshSnapshot {
         state: snap.state,
         role: snap.role,
         epoch: snap.epoch,
@@ -470,7 +470,7 @@ pub unsafe extern "C" fn ebt_get_snapshot(ctx: *const ebt_ctx, out: *mut EbtSnap
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_take_leader(ctx: *mut ebt_ctx, now_us: u64) -> c_int {
+pub unsafe extern "C" fn mesh_take_leader(ctx: *mut mesh_ctx, now_us: u64) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -481,8 +481,8 @@ pub unsafe extern "C" fn ebt_take_leader(ctx: *mut ebt_ctx, now_us: u64) -> c_in
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_set_audio_routing(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_set_audio_routing(
+    ctx: *mut mesh_ctx,
     enabled: u8,
     now_us: u64,
 ) -> c_int {
@@ -496,8 +496,8 @@ pub unsafe extern "C" fn ebt_set_audio_routing(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_set_audio_routing_mode(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_set_audio_routing_mode(
+    ctx: *mut mesh_ctx,
     mode: u8,
     now_us: u64,
 ) -> c_int {
@@ -514,7 +514,7 @@ pub unsafe extern "C" fn ebt_set_audio_routing_mode(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_audio_routing_mode(ctx: *const ebt_ctx) -> c_int {
+pub unsafe extern "C" fn mesh_audio_routing_mode(ctx: *const mesh_ctx) -> c_int {
     let Some(ctx) = ctx.as_ref() else {
         return 0;
     };
@@ -522,7 +522,7 @@ pub unsafe extern "C" fn ebt_audio_routing_mode(ctx: *const ebt_ctx) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_audio_routing_enabled(ctx: *const ebt_ctx) -> c_int {
+pub unsafe extern "C" fn mesh_audio_routing_enabled(ctx: *const mesh_ctx) -> c_int {
     let Some(ctx) = ctx.as_ref() else {
         return 0;
     };
@@ -534,8 +534,8 @@ pub unsafe extern "C" fn ebt_audio_routing_enabled(ctx: *const ebt_ctx) -> c_int
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_send_player_command(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_send_player_command(
+    ctx: *mut mesh_ctx,
     command: u8,
     now_us: u64,
 ) -> c_int {
@@ -552,8 +552,8 @@ pub unsafe extern "C" fn ebt_send_player_command(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_set_bt_device_info(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_set_bt_device_info(
+    ctx: *mut mesh_ctx,
     endpoint: *const u8,
     name: *const c_char,
 ) -> c_int {
@@ -578,8 +578,8 @@ pub unsafe extern "C" fn ebt_set_bt_device_info(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_request_promote(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_request_promote(
+    ctx: *mut mesh_ctx,
     device_id: u32,
     now_us: u64,
 ) -> c_int {
@@ -593,7 +593,7 @@ pub unsafe extern "C" fn ebt_request_promote(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_add_paired_device(ctx: *mut ebt_ctx, device_id: u32) -> c_int {
+pub unsafe extern "C" fn mesh_add_paired_device(ctx: *mut mesh_ctx, device_id: u32) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -604,7 +604,7 @@ pub unsafe extern "C" fn ebt_add_paired_device(ctx: *mut ebt_ctx, device_id: u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_discover(ctx: *mut ebt_ctx, now_us: u64) -> c_int {
+pub unsafe extern "C" fn mesh_discover(ctx: *mut mesh_ctx, now_us: u64) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -615,8 +615,8 @@ pub unsafe extern "C" fn ebt_discover(ctx: *mut ebt_ctx, now_us: u64) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_accept_device(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_accept_device(
+    ctx: *mut mesh_ctx,
     device_id: u32,
     now_us: u64,
 ) -> c_int {
@@ -630,8 +630,8 @@ pub unsafe extern "C" fn ebt_accept_device(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_reject_device(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_reject_device(
+    ctx: *mut mesh_ctx,
     device_id: u32,
     now_us: u64,
 ) -> c_int {
@@ -645,9 +645,9 @@ pub unsafe extern "C" fn ebt_reject_device(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_get_peers(
-    ctx: *const ebt_ctx,
-    out: *mut EbtPeerInfo,
+pub unsafe extern "C" fn mesh_get_peers(
+    ctx: *const mesh_ctx,
+    out: *mut MeshPeerInfo,
     max_peers: u32,
     out_count: *mut u32,
 ) -> c_int {
@@ -668,7 +668,7 @@ pub unsafe extern "C" fn ebt_get_peers(
         let bytes = peer.name.as_bytes();
         let n = bytes.len().min(63);
         name[..n].copy_from_slice(&bytes[..n]);
-        *out.add(i) = EbtPeerInfo {
+        *out.add(i) = MeshPeerInfo {
             device_id: peer.device_id,
             trusted: if peer.trusted { 1 } else { 0 },
             join_requested: if peer.join_requested { 1 } else { 0 },
@@ -690,7 +690,7 @@ pub unsafe extern "C" fn ebt_get_peers(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_set_local_name(ctx: *mut ebt_ctx, name: *const c_char) -> c_int {
+pub unsafe extern "C" fn mesh_set_local_name(ctx: *mut mesh_ctx, name: *const c_char) -> c_int {
     let Some(ctx) = ctx.as_mut() else {
         return err(Status::Invalid);
     };
@@ -707,8 +707,8 @@ pub unsafe extern "C" fn ebt_set_local_name(ctx: *mut ebt_ctx, name: *const c_ch
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ebt_unpair_device(
-    ctx: *mut ebt_ctx,
+pub unsafe extern "C" fn mesh_unpair_device(
+    ctx: *mut mesh_ctx,
     device_id: u32,
     now_us: u64,
 ) -> c_int {

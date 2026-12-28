@@ -13,10 +13,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio::{AudioConfig, AudioPipeline};
-use edge_bt_core::{AudioRoutingMode, Config, Engine, LogLevel};
 use host::{from_socket_addr, parse_mac, BtDriver, LinuxHost};
 use ipc::{IpcServer, Request};
 use logging::Logger;
+use mesh_audio_core::{AudioRoutingMode, Config, Engine, LogLevel};
 use tcp_audio::TcpAudioTransport;
 
 struct Args {
@@ -127,7 +127,7 @@ fn hostname() -> String {
             return h.trim().to_string();
         }
     }
-    "edge-bt".to_string()
+    "mesh-audio".to_string()
 }
 
 fn peer_id_from_hostname(name: &str) -> u32 {
@@ -147,15 +147,17 @@ fn peer_id_from_hostname(name: &str) -> u32 {
 fn default_ipc_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         if !dir.is_empty() {
-            return PathBuf::from(dir).join("edge-bt").join("control.sock");
+            return PathBuf::from(dir).join("mesh-audio").join("control.sock");
         }
     }
-    PathBuf::from("/tmp").join("edge-bt").join("control.sock")
+    PathBuf::from("/tmp")
+        .join("mesh-audio")
+        .join("control.sock")
 }
 
 fn usage() {
     println!(
-        "edge-bt-linux [options]\n\
+        "mesh-audio-linux [options]\n\
          --device-id N (default: hostname hash)\n\
          --control-port N (default 47100)\n\
          --audio-port N (default 47101)\n\
@@ -719,7 +721,7 @@ fn main() {
         LogLevel::Info,
         "main",
         &format!(
-            "starting edge-bt-linux device_id={} hostname={} control_port={} audio_port={} bt_capable={} bt_endpoint={} bt_driver={} audio_driver={} seeds={}",
+            "starting mesh-audio-linux device_id={} hostname={} control_port={} audio_port={} bt_capable={} bt_endpoint={} bt_driver={} audio_driver={} seeds={}",
             args.device_id,
             hostname(),
             args.control_port,

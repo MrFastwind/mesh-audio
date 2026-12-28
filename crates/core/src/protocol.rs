@@ -1,6 +1,6 @@
 use std::fmt;
 
-pub const MAGIC: [u8; 4] = *b"EBT1";
+pub const MAGIC: [u8; 4] = *b"MSHA";
 pub const VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 32;
 pub const MAX_PACKET: usize = 1200;

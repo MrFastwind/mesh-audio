@@ -1,10 +1,13 @@
 [package]
-name = "edge-bt-core"
+name = "mesh-audio-core"
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/MrFastwind/mesh-audio"
+authors = ["MrFastwind"]
 
 [lib]
-name = "edge_bt_core"
+name = "mesh_audio_core"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]

@@ -9,7 +9,7 @@ fn main() {
     }
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let obj = out_dir.join("pipewire_audio.o");
-    let lib = out_dir.join("libedge_bt_pipewire.a");
+    let lib = out_dir.join("libmesh_audio_pipewire.a");
 
     let cflags = Command::new("pkg-config")
         .args(["--cflags", "libpipewire-0.3"])
@@ -39,7 +39,7 @@ fn main() {
         panic!("failed to archive pipewire_audio");
     }
     println!("cargo:rustc-link-search=native={}", out_dir.display());
-    println!("cargo:rustc-link-lib=static=edge_bt_pipewire");
+    println!("cargo:rustc-link-lib=static=mesh_audio_pipewire");
     let libs = Command::new("pkg-config")
         .args(["--libs-only-l", "libpipewire-0.3"])
         .output()

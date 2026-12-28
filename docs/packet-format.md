@@ -16,7 +16,7 @@ Railroad diagrams: [packet.mmd](railroad/packet.mmd), [payloads.mmd](railroad/pa
 
 | Offset | Size | Field | Value / notes |
 |---:|---:|---|---|
-| 0 | 4 | `magic` | ASCII `EBT1` |
+| 0 | 4 | `magic` | ASCII `MSHA` |
 | 4 | 1 | `version` | `1` |
 | 5 | 1 | `type` | message type |
 | 6 | 1 | `flags` | bitfield |
@@ -80,7 +80,7 @@ Flags:
 
 | Offset | Size | Field | Notes |
 |---:|---:|---|---|
-| 0 | 1 | `state` | `ebt_state` value |
+| 0 | 1 | `state` | `mesh_state` value |
 | 1 | 1 | `role` | `0` none, `1` candidate, `2` gateway |
 | 2 | 1 | `bt_link_quality_pct` | 0-100 |
 | 3 | 1 | `loss_pct` | 0-100 |

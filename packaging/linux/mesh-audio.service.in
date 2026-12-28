@@ -1,0 +1,17 @@
+[Unit]
+Description=MeshAudio audio gateway daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-@ENV_FILE@
+ExecStart=/bin/sh -c 'exec "@BIN_DIR@/mesh-audio-linux" --log-file "@STATE_DIR@/mesh-audio.log" --log-level info $MESH_AUDIO_ARGS'
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

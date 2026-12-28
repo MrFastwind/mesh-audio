@@ -65,13 +65,13 @@ fn status_map(stream: &mut UnixStream) -> std::collections::HashMap<String, Stri
 #[test]
 fn ipc_controls_daemon_status_up_down_logs_and_shutdown() {
     let base = 36000 + (std::process::id() % 300) as u16 * 20;
-    let socket = std::env::temp_dir().join(format!("edge-bt-ipc-{}.sock", std::process::id()));
+    let socket = std::env::temp_dir().join(format!("mesh-audio-ipc-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let paired =
-        std::env::temp_dir().join(format!("edge-bt-ipc-paired-{}.list", std::process::id()));
+        std::env::temp_dir().join(format!("mesh-audio-ipc-paired-{}.list", std::process::id()));
     let _ = std::fs::remove_file(&paired);
     std::fs::write(&paired, "9\n").unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_edge-bt-linux"))
+    let child = Command::new(env!("CARGO_BIN_EXE_mesh-audio-linux"))
         .args([
             "--device-id",
             "7",

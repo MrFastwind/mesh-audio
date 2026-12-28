@@ -61,7 +61,7 @@ fn value(lines: &[String], key: &str) -> String {
 #[test]
 fn manual_take_gateway_holds_between_devices() {
     let base = 37000 + (std::process::id() % 300) as u16 * 20;
-    let dir = std::env::temp_dir().join(format!("edge-bt-take-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mesh-audio-take-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let paired_a = dir.join("a.paired");
@@ -79,7 +79,7 @@ fn manual_take_gateway_holds_between_devices() {
                  paired: &Path,
                  sock: &Path|
      -> Node {
-        let child = Command::new(env!("CARGO_BIN_EXE_edge-bt-linux"))
+        let child = Command::new(env!("CARGO_BIN_EXE_mesh-audio-linux"))
             .args([
                 "--device-id",
                 id,
@@ -122,7 +122,7 @@ fn manual_take_gateway_holds_between_devices() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn edge-bt-linux");
+            .expect("spawn mesh-audio-linux");
         Node {
             child,
             socket: sock.to_path_buf(),

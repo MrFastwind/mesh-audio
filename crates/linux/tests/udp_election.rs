@@ -11,12 +11,12 @@ struct Proc {
 
 impl Proc {
     fn spawn(args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_edge-bt-linux"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mesh-audio-linux"))
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn edge-bt-linux");
+            .expect("spawn mesh-audio-linux");
         let stdout = child.stdout.take().expect("stdout");
         let log = Arc::new(Mutex::new(String::new()));
         let log_clone = log.clone();
@@ -73,7 +73,7 @@ fn udp_election_and_failover_between_two_nodes() {
     let b_audio = base + 11;
     let a_peer = format!("127.0.0.1:{b_ctrl}");
     let b_peer = format!("127.0.0.1:{a_ctrl}");
-    let paired_dir = std::env::temp_dir().join(format!("edge-bt-pair-{}", std::process::id()));
+    let paired_dir = std::env::temp_dir().join(format!("mesh-audio-pair-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&paired_dir);
     std::fs::create_dir_all(&paired_dir).unwrap();
     let a_paired = paired_dir.join("a.paired");

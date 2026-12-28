@@ -1,41 +1,48 @@
-# edge-bt
+# MeshAudio
 
-Audio gateway routing for nearby devices. The device closest to a Bluetooth output
-or headset acts as gateway; other devices stream local one-way audio to it over TCP.
+Distributed local-network audio routing for Linux and Android. The trusted device
+closest to a Bluetooth output/headset acts as the audio gateway; other devices
+stream local one-way audio to it over TCP.
+
+Author: [MrFastwind](https://github.com/MrFastwind)  
+Source: https://github.com/MrFastwind/mesh-audio  
+License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+[[LICENSE](LICENSE)]  
+See [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Build and test
 
 ```sh
 make test
 make build             # Linux daemon + GTK UI + Android debug APK
-make install           # Linux binaries + adb install -r APK
+make install           # Linux binaries + icon + docs + adb install -r APK
 make update            # rebuild and reinstall all targets
 make uninstall         # remove Linux binaries + adb uninstall app
 ```
 
-See `.opencode/skills/edge-bt-build/SKILL.md` for toolchain env, per-target commands, and log paths.
+See `.opencode/skills/mesh-audio-build/SKILL.md` for toolchain env, per-target commands, and log paths.
 
-Core C ABI header: `include/edge_bt.h`.
+Core C ABI header: `include/mesh_audio.h`.
 
 ## Run Linux node
 
 ```sh
-./target/release/edge-bt-linux \
+./target/release/mesh-audio-linux \
   --device-id 1 \
   --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 --bt-name "Headset" \
   --bt-driver bluetoothctl \
   --control-port 47100 --audio-port 47101 \
   --audio-driver pipewire --pulse-sink @DEFAULT_SINK@ \
-  --log-file /var/log/edge-bt/edge-bt.log --log-level debug
+  --log-file /var/log/mesh-audio/mesh-audio.log --log-level debug
 ```
 
 Use `--bt-driver noop` and `--audio-driver none` for tests. See
-`edge-bt-linux --help` for peer seeds, timing, capture, IPC, paired-file, and logging options.
+`mesh-audio-linux --help` for peer seeds, timing, capture, IPC, paired-file, and logging options.
 
 Virtual audio endpoints on PC (native PipeWire API, no `pactl`/`parec`/`pacat`):
 
 ```sh
-edge-bt-linux --device-id 1 --audio-driver pipewire --virtual-audio edge-bt-1 \
+mesh-audio-linux --device-id 1 --audio-driver pipewire --virtual-audio mesh-audio-1 \
   --control-port 47100 --audio-port 47101
 ```
 
@@ -44,7 +51,7 @@ This creates owned PipeWire nodes `<prefix>-in` (Audio/Sink, capture) and
 resolved `--pulse-sink`. While routing is active as candidate, existing app
 streams and the default sink move to `<prefix>-in` so local system audio is
 captured for uplink. When local device is gateway, the default sink, app
-streams, and EdgeBT playback stream target the connected Bluetooth sink
+streams, and MeshAudio playback stream target the connected Bluetooth sink
 (auto-detected under `--bt-driver auto`, or from shared `BT_INFO` after
 promotion), falling back to the resolved physical/default sink. On routing OFF,
 Down, or shutdown, moved streams and the default sink are restored. Nodes are removed on
@@ -62,31 +69,35 @@ Down/shutdown. `--audio-driver pulse` remains as a legacy CLI fallback for tests
 ## Run Linux control UI
 
 ```sh
-edge-bt-linux --device-id 1 --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 --ipc-socket /tmp/edge-bt.sock
-edge-bt-ui --socket /tmp/edge-bt.sock
+mesh-audio-linux --device-id 1 --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 --ipc-socket /tmp/mesh-audio.sock
+mesh-audio-ui --socket /tmp/mesh-audio.sock
 ```
 
 Linux UI uses WebKitGTK 6 dashboard: top Start/Promote + AUTO/MANUAL/OFF segmented control; Peers panel with cards/actions + pairing ID input; interactive SVG Graph and filtered Log tabs; bottom status bar + live indicator. Build needs `webkitgtk-6.0` dev package. IPC runs on a background worker so the GTK loop stays responsive. IPC protocol: line commands, responses end with `END`.
 
 ## Android app
 
-Built APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
-Install: `make install-android` (needs connected adb device).
-Logs: in-app log view, `Share log`, logcat tag `EdgeBT`, and
-`/sdcard/Android/data/com.edgebt.app/files/logs/edge-bt.log`.
+Package: `io.github.mrfastwind.meshaudio`. Built APK:
+`android/app/build/outputs/apk/debug/app-debug.apk`. Install:
+`make install-android` (needs connected adb device). The renamed package is a
+fresh install; old `com.edgebt.app` paired devices are not migrated.
+About/version/AGPLv3 source link/disclaimer are in Settings and the shared dashboard About modal.
+Logs: in-app log view, `Share log`, logcat tag `MeshAudio`, and
+`/sdcard/Android/data/io.github.mrfastwind.meshaudio/files/logs/mesh-audio.log`.
 
 ## Linux install and systemd
 
 ```sh
 make install-linux     # GUI + daemon + config + desktop + systemd user unit (needs webkitgtk-6.0 dev)
 # or:
-make install-gui       # edge-bt-ui + desktop launcher
-make install-daemon    # edge-bt-linux + env config + systemd user service (enabled+started)
-make start-daemon      # systemctl --user start edge-bt.service
-make stop-daemon       # systemctl --user stop edge-bt.service
-make restart-daemon    # systemctl --user restart edge-bt.service
-make status-daemon     # systemctl --user status edge-bt.service
-make logs-daemon       # journalctl --user -u edge-bt.service -f
+make install-gui       # mesh-audio-ui + desktop launcher + icon
+make install-daemon    # mesh-audio-linux + env config + systemd user service (enabled+started)
+make install-docs      # LICENSE, README, DISCLAIMER under share/doc/mesh-audio
+make start-daemon      # systemctl --user start mesh-audio.service
+make stop-daemon       # systemctl --user stop mesh-audio.service
+make restart-daemon    # systemctl --user restart mesh-audio.service
+make status-daemon     # systemctl --user status mesh-audio.service
+make logs-daemon       # journalctl --user -u mesh-audio.service -f
 make enable-daemon     # enable --now
 make disable-daemon    # disable --now
 make firewall-open     # sudo ufw allow 47100/udp + 47101/tcp (Linux firewall for LAN peers)
@@ -98,28 +109,34 @@ If UFW/firewalld is active, allow inbound UDP `47100` (control) and TCP `47101`
 (audio); otherwise Linux discovers Android but never receives replies/audio.
 
 Installed paths:
-- binaries: `~/.local/bin/edge-bt-linux`, `~/.local/bin/edge-bt-ui`
-- desktop: `~/.local/share/applications/edge-bt-ui.desktop`
-- config: `~/.config/edge-bt/edge-bt.env` (set `EDGE_BT_ARGS="..."`)
-- service: `~/.config/systemd/user/edge-bt.service`
-- logs: `~/.local/state/edge-bt/edge-bt.log`
-- paired state: `~/.local/state/edge-bt/paired-<peer-id>.list`
+- binaries: `~/.local/bin/mesh-audio-linux`, `~/.local/bin/mesh-audio-ui`
+- desktop: `~/.local/share/applications/io.github.mrfastwind.meshaudio.desktop`
+- icons: `~/.local/share/icons/hicolor/{scalable,512x512}/apps/io.github.mrfastwind.meshaudio.*`
+- docs/license: `~/.local/share/doc/mesh-audio/`
+- config: `~/.config/mesh-audio/mesh-audio.env` (set `MESH_AUDIO_ARGS="..."`)
+- service: `~/.config/systemd/user/mesh-audio.service`
+- logs: `~/.local/state/mesh-audio/mesh-audio.log`
+- paired state: `~/.local/state/mesh-audio/paired-<peer-id>.list`
+
+`install-daemon` migrates paired lists and the env config from legacy `edge-bt`
+directories, then removes the legacy EdgeBT service/desktop/binaries.
 
 `install-daemon` defaults to enabling/starting the user service (`ENABLE_SERVICE=1`).
-Use `ENABLE_SERVICE=0` to install only files. `edge-bt-ui` auto-detects the
-daemon IPC socket in `$XDG_RUNTIME_DIR/edge-bt/control.sock` (override
-`--socket PATH` or `EDGE_BT_SOCKET`). The service uses `EDGE_BT_ARGS` from env
+Use `ENABLE_SERVICE=0` to install only files. `mesh-audio-ui` auto-detects the
+daemon IPC socket in `$XDG_RUNTIME_DIR/mesh-audio/control.sock` (override
+`--socket PATH` or `MESH_AUDIO_SOCKET`). The service uses `MESH_AUDIO_ARGS` from env
 file, e.g. `--bt-capable --bt-endpoint AA:BB:CC:DD:EE:01`. For a daemon before
 login: `loginctl enable-linger $USER`.
 
 ## Android main interface
 
-Shows own Peer ID, local IP, control/audio ports, Start/Stop toggle, Discovery,
-Show unpaired (default off), Take gateway, audio routing mode button (AUTO/MANUAL/OFF) + peer routing
-graph in status, peer list with IP:ports + median latency + ★ gateway symbol, and
-tappable peer rows. Tapping a peer opens a
-popup: Paired → Unpair; unpaired → Pair up. Settings panel holds ports/timers,
-log level, and manual peer ID actions. Logs stay in-app + rotating file.
+WebView dashboard shared with Linux: Start/Promote, AUTO/MANUAL/OFF routing,
+peers panel with detail/actions (Promote/Pair/Accept/Reject/Unpair/Discovery),
+interactive SVG graph, filtered log tab, status bar, and About modal. Settings
+menu has grouped sections (Behavior with auto-start on app open, General,
+Bluetooth, Network, Election, Audio & Logs, About) plus Share log. Engine runs in
+foreground `MeshAudioService` with notification controls (Pause/Resume, Next,
+Prev, Promote), wake/Wi-Fi locks, and logs to rotating app log + logcat `MeshAudio`.
 
 ## Docs
 
@@ -129,4 +146,5 @@ log level, and manual peer ID actions. Logs stay in-app + rotating file.
 - `docs/packet-format.md` - byte-level packet format
 - `docs/railroad/` - Mermaid railroad diagrams
 - `docs/architecture.mmd`, `docs/system-actions.mmd`, `docs/election-policy.mmd`
-- `.issues/` - local issue queue
+- `assets/branding/` - MeshAudio SVG/PNG icon sources
+- `LICENSE`, `DISCLAIMER.md` - AGPLv3 and liability disclaimer

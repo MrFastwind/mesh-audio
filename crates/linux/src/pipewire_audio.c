@@ -1,4 +1,4 @@
-/* Minimal native PipeWire audio backend for EdgeBT.
+/* Minimal native PipeWire audio backend for MeshAudio.
  * Creates two owned virtual nodes (sink + source) and one playback stream
  * targeting the selected physical/BT sink. No PulseAudio CLI tools. */
 #include <errno.h>
@@ -15,8 +15,8 @@
 #include <spa/param/audio/raw.h>
 #include <spa/pod/builder.h>
 
-typedef void (*ebt_pw_pcm_cb)(void *user, const int16_t *samples, size_t frames);
-typedef void (*ebt_pw_log_cb)(void *user, int level, const char *msg);
+typedef void (*mesh_pw_pcm_cb)(void *user, const int16_t *samples, size_t frames);
+typedef void (*mesh_pw_log_cb)(void *user, int level, const char *msg);
 
 typedef struct Ring {
     int16_t *data;
@@ -76,15 +76,15 @@ static size_t ring_read(Ring *r, int16_t *dst, size_t n) {
     return got;
 }
 
-typedef struct EbtPw EbtPw;
+typedef struct MeshPw MeshPw;
 typedef struct StreamCtx {
-    EbtPw *pw;
+    MeshPw *pw;
     struct pw_stream *stream;
     struct spa_hook hook;
     int kind; /* 0 = virtual-in capture, 1 = virtual-out source, 2 = bt playback */
 } StreamCtx;
 
-struct EbtPw {
+struct MeshPw {
     struct pw_thread_loop *loop;
     struct pw_context *context;
     struct pw_core *core;
@@ -97,13 +97,13 @@ struct EbtPw {
     char bt_name[256];
     Ring mon_ring;
     Ring bt_ring;
-    ebt_pw_pcm_cb pcm_cb;
+    mesh_pw_pcm_cb pcm_cb;
     void *pcm_user;
-    ebt_pw_log_cb log_cb;
+    mesh_pw_log_cb log_cb;
     void *log_user;
 };
 
-static void logmsg(EbtPw *pw, int level, const char *msg) {
+static void logmsg(MeshPw *pw, int level, const char *msg) {
     if (pw && pw->log_cb) pw->log_cb(pw->log_user, level, msg);
 }
 
@@ -113,7 +113,7 @@ static void fill_silence(void *dst, size_t samples) {
 
 static void process_stream(void *data) {
     StreamCtx *ctx = (StreamCtx *)data;
-    EbtPw *pw = ctx->pw;
+    MeshPw *pw = ctx->pw;
     struct pw_stream *stream = ctx->stream;
     struct pw_buffer *b;
     while ((b = pw_stream_dequeue_buffer(stream)) != NULL) {
@@ -192,7 +192,7 @@ static int wait_stream_ready(struct pw_stream *s, char *err, size_t errlen) {
     return -1;
 }
 
-static int make_stream(EbtPw *pw, StreamCtx *ctx, int kind, const char *name,
+static int make_stream(MeshPw *pw, StreamCtx *ctx, int kind, const char *name,
                        const char *description, const char *media_class,
                        enum pw_direction direction, int virtual_node,
                        int inactive, const char *target, char *err, size_t errlen) {
@@ -201,11 +201,11 @@ static int make_stream(EbtPw *pw, StreamCtx *ctx, int kind, const char *name,
         snprintf(err, errlen, "PipeWire properties allocation failed");
         return -1;
     }
-    pw_properties_set(props, PW_KEY_APP_NAME, "edge-bt-linux");
+    pw_properties_set(props, PW_KEY_APP_NAME, "mesh-audio-linux");
     {
         char owner[32];
         snprintf(owner, sizeof(owner), "%ld", (long)getpid());
-        pw_properties_set(props, "edge-bt.owner", owner);
+        pw_properties_set(props, "mesh-audio.owner", owner);
     }
     pw_properties_set(props, PW_KEY_MEDIA_TYPE, "Audio");
     pw_properties_set(props, PW_KEY_MEDIA_CATEGORY,
@@ -280,28 +280,28 @@ static void destroy_stream(StreamCtx *ctx) {
     }
 }
 
-void ebt_pw_set_pcm_callback(void *handle, ebt_pw_pcm_cb cb, void *user) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_set_pcm_callback(void *handle, mesh_pw_pcm_cb cb, void *user) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw) return;
     pw->pcm_cb = cb;
     pw->pcm_user = user;
 }
 
-void ebt_pw_set_log_callback(void *handle, ebt_pw_log_cb cb, void *user) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_set_log_callback(void *handle, mesh_pw_log_cb cb, void *user) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw) return;
     pw->log_cb = cb;
     pw->log_user = user;
 }
 
-void *ebt_pw_new(int rate, int channels, const char *node_prefix,
+void *mesh_pw_new(int rate, int channels, const char *node_prefix,
                  char *err, size_t errlen) {
     if (rate <= 0 || (channels != 1 && channels != 2)) {
         snprintf(err, errlen, "invalid PipeWire audio format");
         return NULL;
     }
     pw_init(NULL, NULL);
-    EbtPw *pw = calloc(1, sizeof(EbtPw));
+    MeshPw *pw = calloc(1, sizeof(MeshPw));
     if (!pw) {
         snprintf(err, errlen, "out of memory");
         return NULL;
@@ -316,7 +316,7 @@ void *ebt_pw_new(int rate, int channels, const char *node_prefix,
         free(pw);
         return NULL;
     }
-    pw->loop = pw_thread_loop_new("edge-bt-pipewire", NULL);
+    pw->loop = pw_thread_loop_new("mesh-audio-pipewire", NULL);
     if (!pw->loop) {
         snprintf(err, errlen, "pw_thread_loop_new failed");
         goto fail;
@@ -349,15 +349,15 @@ fail:
     return NULL;
 }
 
-int ebt_pw_create_graph(void *handle, const char *node_prefix,
+int mesh_pw_create_graph(void *handle, const char *node_prefix,
                         const char *bt_target, char *err, size_t errlen) {
-    EbtPw *pw = (EbtPw *)handle;
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw) return -1;
     char in_name[256], in_desc[256], out_name[256], out_desc[256];
     snprintf(in_name, sizeof(in_name), "%s-in", node_prefix);
-    snprintf(in_desc, sizeof(in_desc), "EdgeBT Virtual Input");
+    snprintf(in_desc, sizeof(in_desc), "MeshAudio Virtual Input");
     snprintf(out_name, sizeof(out_name), "%s-out", node_prefix);
-    snprintf(out_desc, sizeof(out_desc), "EdgeBT Virtual Output");
+    snprintf(out_desc, sizeof(out_desc), "MeshAudio Virtual Output");
     snprintf(pw->bt_name, sizeof(pw->bt_name), "%s-bt", node_prefix);
 
     pw_thread_loop_lock(pw->loop);
@@ -366,7 +366,7 @@ int ebt_pw_create_graph(void *handle, const char *node_prefix,
                     PW_DIRECTION_INPUT, 1, 0, NULL, err, errlen) != 0) rc = -1;
     if (!rc && make_stream(pw, &pw->mon, 1, out_name, out_desc, "Audio/Source",
                            PW_DIRECTION_OUTPUT, 1, 0, NULL, err, errlen) != 0) rc = -1;
-    if (!rc && make_stream(pw, &pw->bt, 2, pw->bt_name, "EdgeBT Playback",
+    if (!rc && make_stream(pw, &pw->bt, 2, pw->bt_name, "MeshAudio Playback",
                            "Stream/Output/Audio", PW_DIRECTION_OUTPUT, 0, 1,
                            bt_target, err, errlen) != 0) rc = -1;
     pw_thread_loop_unlock(pw->loop);
@@ -391,8 +391,8 @@ int ebt_pw_create_graph(void *handle, const char *node_prefix,
     return 0;
 }
 
-void ebt_pw_destroy_graph(void *handle) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_destroy_graph(void *handle) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw || !pw->loop) return;
     pw_thread_loop_lock(pw->loop);
     destroy_stream(&pw->cap);
@@ -404,9 +404,9 @@ void ebt_pw_destroy_graph(void *handle) {
     pw->bt_active = 0;
 }
 
-int ebt_pw_set_bt_target(void *handle, const char *target,
+int mesh_pw_set_bt_target(void *handle, const char *target,
                          char *err, size_t errlen) {
-    EbtPw *pw = (EbtPw *)handle;
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw || !pw->loop || !pw->core) {
         snprintf(err, errlen, "pipewire backend not initialized");
         return -1;
@@ -418,7 +418,7 @@ int ebt_pw_set_bt_target(void *handle, const char *target,
     pw_thread_loop_lock(pw->loop);
     int was_active = pw->bt_active;
     destroy_stream(&pw->bt);
-    int rc = make_stream(pw, &pw->bt, 2, pw->bt_name, "EdgeBT Playback",
+    int rc = make_stream(pw, &pw->bt, 2, pw->bt_name, "MeshAudio Playback",
                          "Stream/Output/Audio", PW_DIRECTION_OUTPUT, 0, 1,
                          target, err, errlen);
     if (rc == 0) {
@@ -430,8 +430,8 @@ int ebt_pw_set_bt_target(void *handle, const char *target,
     return rc;
 }
 
-void ebt_pw_set_bt_active(void *handle, int active) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_set_bt_active(void *handle, int active) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw || !pw->bt.stream) return;
     pw_thread_loop_lock(pw->loop);
     if (active) {
@@ -445,31 +445,31 @@ void ebt_pw_set_bt_active(void *handle, int active) {
     pw_thread_loop_unlock(pw->loop);
 }
 
-int ebt_pw_write_monitor(void *handle, const int16_t *samples, size_t count) {
-    EbtPw *pw = (EbtPw *)handle;
+int mesh_pw_write_monitor(void *handle, const int16_t *samples, size_t count) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw || !samples) return -1;
     return (int)ring_write(&pw->mon_ring, samples, count);
 }
 
-int ebt_pw_write_bt(void *handle, const int16_t *samples, size_t count) {
-    EbtPw *pw = (EbtPw *)handle;
+int mesh_pw_write_bt(void *handle, const int16_t *samples, size_t count) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw || !samples) return -1;
     if (!pw->bt_active) return 0;
     return (int)ring_write(&pw->bt_ring, samples, count);
 }
 
-void ebt_pw_flush(void *handle) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_flush(void *handle) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw) return;
     ring_clear(&pw->mon_ring);
     ring_clear(&pw->bt_ring);
 }
 
-void ebt_pw_destroy(void *handle) {
-    EbtPw *pw = (EbtPw *)handle;
+void mesh_pw_destroy(void *handle) {
+    MeshPw *pw = (MeshPw *)handle;
     if (!pw) return;
     if (pw->loop) {
-        ebt_pw_destroy_graph(pw);
+        mesh_pw_destroy_graph(pw);
         pw_thread_loop_stop(pw->loop);
         if (pw->core) pw_core_disconnect(pw->core);
         if (pw->context) pw_context_destroy(pw->context);

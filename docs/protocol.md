@@ -33,8 +33,8 @@ Railroad diagrams: [packet.mmd](railroad/packet.mmd), [payloads.mmd](railroad/pa
 
 Discovery is explicit, not continuous:
 
-- On `ebt_up`, send a `HELLO` broadcast once; `HELLO.name` carries the local hostname/display name (`ebt_set_local_name`).
-- On search request (`ebt_discover` / UI Discovery / IPC `DISCOVER`), send a `HELLO` broadcast.
+- On `mesh_up`, send a `HELLO` broadcast once; `HELLO.name` carries the local hostname/display name (`mesh_set_local_name`).
+- On search request (`mesh_discover` / UI Discovery / IPC `DISCOVER`), send a `HELLO` broadcast.
 - Plain `HELLO` broadcasts also send a `/24` (or interface prefix, capped) unicast sweep of local subnets so discovery works when Wi-Fi AP blocks broadcast; receivers reply unicast `HELLO` with `FLAG_HELLO_REPLY`.
 - No periodic `HELLO` is sent. `HEARTBEAT` goes only to already-known peers.
 - A normal `HELLO` gets a unicast `HELLO` reply with `FLAG_HELLO_REPLY`; replies are not answered, so ports are learned even if an initial broadcast is lost.
@@ -44,12 +44,12 @@ Discovery is explicit, not continuous:
 
 Pairing requires both sides accepted; one-sided accept never trusts a peer.
 
-1. `ebt_accept_device(peer)` when no incoming request initiates pairing: send `PAIR_REQUEST(session)`; local state expects peer accept.
+1. `mesh_accept_device(peer)` when no incoming request initiates pairing: send `PAIR_REQUEST(session)`; local state expects peer accept.
 2. Peer receives `PAIR_REQUEST`: enters pairing mode (UI shows Pending request) but still untrusted.
-3. Peer accepts via `ebt_accept_device(initiator)`: sends `PAIR_ACCEPT(session)`; waits for confirm.
+3. Peer accepts via `mesh_accept_device(initiator)`: sends `PAIR_ACCEPT(session)`; waits for confirm.
 4. Initiator receives `PAIR_ACCEPT`: both sides accepted → trusts peer, sends membership/admit, sends `PAIR_CONFIRM(session)`.
 5. Peer receives `PAIR_CONFIRM`: trusts initiator and gossips membership.
-6. If either side rejects (`ebt_reject_device`) send `PAIR_REJECT` and clear both pending states; no trust. If no accept/confirm within 30s, both timeout and clear pending states; no trust. Both sides initiating simultaneously (`PAIR_REQUEST` cross) completes pairing.
+6. If either side rejects (`mesh_reject_device`) send `PAIR_REJECT` and clear both pending states; no trust. If no accept/confirm within 30s, both timeout and clear pending states; no trust. Both sides initiating simultaneously (`PAIR_REQUEST` cross) completes pairing.
 7. Pairing completion is then persisted by platform adapters as paired/trusted devices.
 
 ### Group membership and pairing
@@ -58,8 +58,8 @@ Pairing requires both sides accepted; one-sided accept never trusts a peer.
 - Pairing handshake above grants trust only when both sides accept. Legacy `JOIN_REQUEST` is accepted for compatibility but not sent automatically.
 - User pairs with a device on one side (initiator); other enters pairing mode and must also accept; completion gossips `MEMBER_ADMIT` + `MEMBERSHIP`.
 - New device only needs acceptance by one group member (mutual pair handshake with that member); gossip shares it to the rest of the group.
-- Unpair (`ebt_unpair_device`) removes a trusted member locally and broadcasts `MEMBER_REMOVE`; trusted receivers remove the member and ignore future membership snapshots for it until explicitly paired again.
-- Accepted/trusted IDs are persisted by the platform adapter (Linux paired file; Android SharedPreferences) and reloaded on startup via `ebt_add_paired_device`.
+- Unpair (`mesh_unpair_device`) removes a trusted member locally and broadcasts `MEMBER_REMOVE`; trusted receivers remove the member and ignore future membership snapshots for it until explicitly paired again.
+- Accepted/trusted IDs are persisted by the platform adapter (Linux paired file; Android SharedPreferences) and reloaded on startup via `mesh_add_paired_device`.
 - Only trusted peers are eligible for gateway election, accepted as gateway claims, or accepted as audio senders.
 - Manual `take_leader` promotes any active trusted member: claims next epoch with reason `manual` and switches group routing mode to MANUAL.
 
@@ -150,7 +150,7 @@ If `ACK_REQ` is set on `GATEWAY_CLAIM`, each peer answers with `ACK` echoing `se
 ### Adaptive quality
 
 - Gateway reports `loss_pct` and `jitter_ms` in `HEARTBEAT`.
-- Opus/LC3 and adaptive bitrate remain tracked in `.issues/0006-codec-and-adaptive-quality.md`.
+- Opus/LC3 and adaptive bitrate remain follow-up work.
 - Late frames past `JITTER_MAX_MS` are dropped. `AUDIO_DTX` frames refresh state without consuming payload.
 
 ### Failover

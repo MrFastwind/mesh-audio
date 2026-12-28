@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace "com.edgebt.app"
+    namespace "io.github.mrfastwind.meshaudio"
     compileSdk 36
 
     defaultConfig {
-        applicationId "com.edgebt.app"
+        applicationId "io.github.mrfastwind.meshaudio"
         minSdk 26
         targetSdk 36
         versionCode 1

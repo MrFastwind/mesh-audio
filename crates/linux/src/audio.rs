@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use edge_bt_core::{LogLevel, Role, State};
+use mesh_audio_core::{LogLevel, Role, State};
 
 use crate::logging::Logger;
 
@@ -53,7 +53,8 @@ struct Inner {
     state: State,
     role: Role,
     epoch: u32,
-    last_key: Option<(State, Role, u32)>,
+    remote_gateway: bool,
+    last_key: Option<(State, Role, u32, bool)>,
     pw: Option<PwHandle>,
     pw_callback: Option<Box<CaptureCallback>>,
     pulse_capture: Option<PulseCapture>,
@@ -78,7 +79,7 @@ unsafe impl Send for PwHandle {}
 
 impl Drop for PwHandle {
     fn drop(&mut self) {
-        unsafe { ebt_pw_destroy(self.raw) };
+        unsafe { mesh_pw_destroy(self.raw) };
     }
 }
 
@@ -93,32 +94,32 @@ struct CaptureCallback {
 type PwPcmCallback = extern "C" fn(*mut c_void, *const i16, usize);
 
 extern "C" {
-    fn ebt_pw_new(
+    fn mesh_pw_new(
         rate: c_int,
         channels: c_int,
         node_prefix: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> *mut c_void;
-    fn ebt_pw_set_pcm_callback(handle: *mut c_void, cb: PwPcmCallback, user: *mut c_void);
-    fn ebt_pw_create_graph(
+    fn mesh_pw_set_pcm_callback(handle: *mut c_void, cb: PwPcmCallback, user: *mut c_void);
+    fn mesh_pw_create_graph(
         handle: *mut c_void,
         node_prefix: *const c_char,
         bt_target: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    fn ebt_pw_set_bt_active(handle: *mut c_void, active: c_int);
-    fn ebt_pw_set_bt_target(
+    fn mesh_pw_set_bt_active(handle: *mut c_void, active: c_int);
+    fn mesh_pw_set_bt_target(
         handle: *mut c_void,
         target: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    fn ebt_pw_write_monitor(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
-    fn ebt_pw_write_bt(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
-    fn ebt_pw_flush(handle: *mut c_void);
-    fn ebt_pw_destroy(handle: *mut c_void);
+    fn mesh_pw_write_monitor(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
+    fn mesh_pw_write_bt(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
+    fn mesh_pw_flush(handle: *mut c_void);
+    fn mesh_pw_destroy(handle: *mut c_void);
 }
 
 extern "C" fn pw_capture_cb(user: *mut c_void, samples: *const i16, frames: usize) {
@@ -221,7 +222,7 @@ fn fallback_output_sink(exclude: &str) -> Option<String> {
     candidates.sort();
     candidates
         .into_iter()
-        .find(|name| name != exclude && !name.starts_with("edge-bt-"))
+        .find(|name| name != exclude && !name.starts_with("mesh-audio-"))
 }
 
 fn list_app_sink_inputs() -> Vec<(String, String, String)> {
@@ -286,7 +287,7 @@ fn move_app_streams_to(logger: &Logger, target_node: &str, inner: &mut Inner) {
     let inputs = list_app_sink_inputs();
     let mut moved = 0usize;
     for (id, sink_idx, app) in inputs {
-        if app == "edge-bt-linux" {
+        if app == "mesh-audio-linux" {
             continue;
         }
         let Some(sink_name) = sinks.get(&sink_idx).cloned() else {
@@ -463,7 +464,7 @@ impl AudioPipeline {
         let prefix = config
             .virtual_name
             .clone()
-            .unwrap_or_else(|| format!("edge-bt-{}", config.device_id));
+            .unwrap_or_else(|| format!("mesh-audio-{}", config.device_id));
         let virtual_input_node = format!("{prefix}-in");
         let mut manage_default_sink = config.driver == "pipewire"
             && !prefix.is_empty()
@@ -482,7 +483,7 @@ impl AudioPipeline {
                     }
                 }
             }
-            if config.bt_sink == virtual_input_node || config.bt_sink.starts_with("edge-bt-") {
+            if config.bt_sink == virtual_input_node || config.bt_sink.starts_with("mesh-audio-") {
                 if let Some(fallback) = fallback_output_sink(&virtual_input_node) {
                     logger.log(
                         LogLevel::Warn,
@@ -524,6 +525,7 @@ impl AudioPipeline {
                     state: State::Down,
                     role: Role::None,
                     epoch: 0,
+                    remote_gateway: false,
                     last_key: None,
                     pw: None,
                     pw_callback: None,
@@ -560,7 +562,7 @@ impl AudioPipeline {
                 inner.playback_epoch.store(inner.epoch, Ordering::SeqCst);
                 self.flush_output_inner(&mut inner);
                 if let Some(pw) = inner.pw.as_ref() {
-                    unsafe { ebt_pw_set_bt_active(pw.raw, 0) };
+                    unsafe { mesh_pw_set_bt_active(pw.raw, 0) };
                 }
                 inner.last_key = None;
                 if self.shared.manage_default_sink {
@@ -581,12 +583,12 @@ impl AudioPipeline {
             .inner
             .lock()
             .ok()
-            .map(|inner| (inner.state, inner.role, inner.epoch));
-        if let Some((state, role, epoch)) = state_role {
+            .map(|inner| (inner.state, inner.role, inner.epoch, inner.remote_gateway));
+        if let Some((state, role, epoch, remote_gateway)) = state_role {
             if let Ok(mut inner) = self.shared.inner.lock() {
                 inner.last_key = None;
             }
-            self.on_state(state, role, epoch);
+            self.on_state(state, role, epoch, remote_gateway);
         }
         self.shared
             .logger
@@ -634,7 +636,7 @@ impl AudioPipeline {
             };
             let mut err = [0 as c_char; 256];
             let rc = unsafe {
-                ebt_pw_set_bt_target(pw.raw, ctarget.as_ptr(), err.as_mut_ptr(), err.len())
+                mesh_pw_set_bt_target(pw.raw, ctarget.as_ptr(), err.as_mut_ptr(), err.len())
             };
             if rc == 0 {
                 let previous = std::mem::replace(&mut inner.output_target, desired);
@@ -662,19 +664,20 @@ impl AudioPipeline {
         }
     }
 
-    pub fn on_state(&self, state: State, role: Role, epoch: u32) {
+    pub fn on_state(&self, state: State, role: Role, epoch: u32, remote_gateway: bool) {
         let mut inner = match self.shared.inner.lock() {
             Ok(g) => g,
             Err(_) => return,
         };
-        if inner.last_key == Some((state, role, epoch)) {
+        if inner.last_key == Some((state, role, epoch, remote_gateway)) {
             return;
         }
         let epoch_changed = inner.epoch != epoch;
-        inner.last_key = Some((state, role, epoch));
+        inner.last_key = Some((state, role, epoch, remote_gateway));
         inner.state = state;
         inner.role = role;
         inner.epoch = epoch;
+        inner.remote_gateway = remote_gateway;
 
         if state == State::Draining {
             inner.capture_enabled = false;
@@ -689,7 +692,7 @@ impl AudioPipeline {
             inner.playback_epoch.store(epoch, Ordering::SeqCst);
             self.flush_output(&mut inner);
             if let Some(pw) = inner.pw.as_ref() {
-                unsafe { ebt_pw_set_bt_active(pw.raw, 0) };
+                unsafe { mesh_pw_set_bt_active(pw.raw, 0) };
             }
             self.shared.logger.log(
                 LogLevel::Info,
@@ -741,8 +744,12 @@ impl AudioPipeline {
         }
 
         let routing_on = self.shared.routing_enabled.load(Ordering::SeqCst);
+        // Do not touch the default sink/application streams during startup or
+        // while local gateway is being elected; only capture once a remote
+        // gateway is confirmed by the network state.
         let want_capture = routing_on
             && role != Role::Gateway
+            && remote_gateway
             && matches!(
                 state,
                 State::Starting | State::Up | State::Degraded | State::Migrating
@@ -788,7 +795,7 @@ impl AudioPipeline {
         }
         inner.output_enabled = want_output;
         if let Some(pw) = inner.pw.as_ref() {
-            unsafe { ebt_pw_set_bt_active(pw.raw, if want_output { 1 } else { 0 }) };
+            unsafe { mesh_pw_set_bt_active(pw.raw, if want_output { 1 } else { 0 }) };
         }
         if !want_output {
             if let Some(pb) = inner.pulse_playback.as_ref() {
@@ -841,8 +848,8 @@ impl AudioPipeline {
                     return Ok(());
                 };
                 unsafe {
-                    ebt_pw_write_monitor(pw.raw, samples.as_ptr(), samples.len());
-                    ebt_pw_write_bt(pw.raw, samples.as_ptr(), samples.len());
+                    mesh_pw_write_monitor(pw.raw, samples.as_ptr(), samples.len());
+                    mesh_pw_write_bt(pw.raw, samples.as_ptr(), samples.len());
                 }
                 Ok(())
             }
@@ -898,7 +905,7 @@ impl AudioPipeline {
         let prefix = cfg
             .virtual_name
             .clone()
-            .unwrap_or_else(|| format!("edge-bt-{}", cfg.device_id));
+            .unwrap_or_else(|| format!("mesh-audio-{}", cfg.device_id));
         if prefix.is_empty() || prefix.chars().any(|c| c.is_whitespace()) {
             self.log_error(
                 inner,
@@ -917,7 +924,7 @@ impl AudioPipeline {
             .unwrap_or_else(|_| CString::new("").unwrap());
         let mut err = [0 as c_char; 256];
         unsafe {
-            let raw = ebt_pw_new(
+            let raw = mesh_pw_new(
                 cfg.sample_rate as c_int,
                 cfg.channels as c_int,
                 cprefix.as_ptr(),
@@ -936,8 +943,8 @@ impl AudioPipeline {
                 rate: cfg.sample_rate,
             });
             let cb_ptr = (&*cb) as *const CaptureCallback as *mut c_void;
-            ebt_pw_set_pcm_callback(raw, pw_capture_cb, cb_ptr);
-            if ebt_pw_create_graph(
+            mesh_pw_set_pcm_callback(raw, pw_capture_cb, cb_ptr);
+            if mesh_pw_create_graph(
                 raw,
                 cprefix.as_ptr(),
                 target.as_ptr(),
@@ -946,7 +953,7 @@ impl AudioPipeline {
             ) != 0
             {
                 let msg = c_err(&err);
-                ebt_pw_destroy(raw);
+                mesh_pw_destroy(raw);
                 self.log_error(inner, &format!("pipewire graph create failed: {msg}"));
                 return;
             }
@@ -995,7 +1002,7 @@ impl AudioPipeline {
 
     fn flush_output_inner(&self, inner: &mut Inner) {
         if let Some(pw) = inner.pw.as_ref() {
-            unsafe { ebt_pw_flush(pw.raw) };
+            unsafe { mesh_pw_flush(pw.raw) };
         }
         inner.playback_epoch.store(inner.epoch, Ordering::SeqCst);
         if let Some(pb) = inner.pulse_playback.as_ref() {
@@ -1171,7 +1178,7 @@ fn spawn_pulse_capture(
     let frames_per_chunk = (rate / 100).max(1) as usize;
     let frame_bytes = channels as usize * 2;
     let reader = thread::Builder::new()
-        .name("edge-bt-pulse-cap".into())
+        .name("mesh-audio-pulse-cap".into())
         .spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut buf = vec![0u8; frames_per_chunk * frame_bytes];
@@ -1250,7 +1257,7 @@ fn ensure_pulse_playback(inner: &mut Inner, cfg: &AudioConfig, logger: &Logger) 
     let sink = cfg.pulse_sink.clone();
     let log = logger.clone();
     let worker = thread::Builder::new()
-        .name("edge-bt-pulse-out".into())
+        .name("mesh-audio-pulse-out".into())
         .spawn(move || {
             let mut child: Option<(Child, u8, u32)> = None;
             while !stop_clone.load(Ordering::Relaxed) {

@@ -1,7 +1,10 @@
 [package]
-name = "edge-bt-linux"
+name = "mesh-audio-linux"
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/MrFastwind/mesh-audio"
+authors = ["MrFastwind"]
 
 [dependencies]
-edge-bt-core = { path = "../core" }
+mesh-audio-core = { path = "../core" }

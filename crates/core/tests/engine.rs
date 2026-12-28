@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use edge_bt_core::protocol::{parse, MessageType};
-use edge_bt_core::{Addr, Config, Engine, Host, PlayerCommand, Role, State, Status};
+use mesh_audio_core::protocol::{parse, MessageType};
+use mesh_audio_core::{Addr, Config, Engine, Host, PlayerCommand, Role, State, Status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PcmCall {
@@ -74,7 +74,7 @@ impl Host for MockHost {
         gateway_id: u32,
         _gateway: Option<&Addr>,
         epoch: u32,
-        _routing_mode: edge_bt_core::AudioRoutingMode,
+        _routing_mode: mesh_audio_core::AudioRoutingMode,
     ) {
         self.shared
             .borrow_mut()
@@ -549,7 +549,7 @@ fn join_request_acceptance_gossips_membership_and_take_leader() {
     for node in &nodes {
         assert_eq!(
             node.engine.audio_routing_mode(),
-            edge_bt_core::AudioRoutingMode::Manual
+            mesh_audio_core::AudioRoutingMode::Manual
         );
     }
     // Manual takeover holds despite the old gateway keeping the better score.
@@ -594,33 +594,33 @@ fn audio_routing_toggle_relays_through_gateway() {
     // Explicit mode controls propagate through gateway too.
     nodes[2]
         .engine
-        .set_audio_routing_mode(edge_bt_core::AudioRoutingMode::Manual, ms(350))
+        .set_audio_routing_mode(mesh_audio_core::AudioRoutingMode::Manual, ms(350))
         .unwrap();
     pump(&mut nodes, ms(350), &active);
     pump(&mut nodes, ms(400), &active);
     for node in &nodes {
         assert_eq!(
             node.engine.audio_routing_mode(),
-            edge_bt_core::AudioRoutingMode::Manual
+            mesh_audio_core::AudioRoutingMode::Manual
         );
     }
     nodes[0]
         .engine
-        .set_audio_routing_mode(edge_bt_core::AudioRoutingMode::Off, ms(450))
+        .set_audio_routing_mode(mesh_audio_core::AudioRoutingMode::Off, ms(450))
         .unwrap();
     pump(&mut nodes, ms(450), &active);
     pump(&mut nodes, ms(500), &active);
     for node in &nodes {
         assert_eq!(
             node.engine.audio_routing_mode(),
-            edge_bt_core::AudioRoutingMode::Off
+            mesh_audio_core::AudioRoutingMode::Off
         );
     }
 }
 
 #[test]
 fn non_bt_device_can_be_gateway_and_bt_quality_still_ranks_auto() {
-    use edge_bt_core::AudioRoutingMode;
+    use mesh_audio_core::AudioRoutingMode;
     // Only non-BT devices: deterministic lowest ID becomes gateway even with score 0.
     let mut plain = vec![
         make_node(5, false, 0, None, None),
@@ -703,7 +703,7 @@ fn player_commands_sent_by_gateway_reach_all_devices() {
 
 #[test]
 fn remote_promote_request_promotes_target_and_switches_manual() {
-    use edge_bt_core::AudioRoutingMode;
+    use mesh_audio_core::AudioRoutingMode;
     let mut nodes = vec![
         make_node(1, true, 100, None, None),
         make_node(2, false, 0, None, None),
@@ -895,7 +895,7 @@ fn latency_median_updates_and_unpair_removes_member() {
 
 #[test]
 fn local_name_used_in_hello_and_group_capped_at_ten() {
-    use edge_bt_core::protocol::{parse_payload, Payload};
+    use mesh_audio_core::protocol::{parse_payload, Payload};
     let mut node = make_node(1, true, 100, None, None);
     node.shared.borrow_mut().packets.clear();
     node.engine.set_local_name("Host-Alpha").unwrap();
@@ -945,6 +945,16 @@ fn discovery_is_on_start_and_on_request_only() {
     assert!(!has_hello(&nodes[0]));
     nodes[0].engine.discover(ms(600)).unwrap();
     assert!(has_hello(&nodes[0]));
+}
+
+#[test]
+fn down_keeps_bluetooth_link_untouched() {
+    let mut node = make_node(1, true, 100, None, None);
+    node.engine.tick(ms(100)).unwrap();
+    assert_eq!(node.engine.snapshot().role, Role::Gateway);
+    let before = node.shared.borrow().bt_disconnects;
+    node.engine.down().unwrap();
+    assert_eq!(node.shared.borrow().bt_disconnects, before);
 }
 
 #[test]

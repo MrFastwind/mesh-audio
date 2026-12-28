@@ -5,18 +5,18 @@ pub fn default_paired_path(device_id: u32) -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_STATE_HOME") {
         if !dir.is_empty() {
             return PathBuf::from(dir)
-                .join("edge-bt")
+                .join("mesh-audio")
                 .join(format!("paired-{device_id}.list"));
         }
     }
     if let Ok(home) = std::env::var("HOME") {
         if !home.is_empty() {
             return PathBuf::from(home)
-                .join(".local/state/edge-bt")
+                .join(".local/state/mesh-audio")
                 .join(format!("paired-{device_id}.list"));
         }
     }
-    PathBuf::from("/tmp/edge-bt").join(format!("paired-{device_id}.list"))
+    PathBuf::from("/tmp/mesh-audio").join(format!("paired-{device_id}.list"))
 }
 
 pub fn load_paired(path: &Path) -> Vec<u32> {

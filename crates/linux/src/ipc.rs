@@ -4,7 +4,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use edge_bt_core::{AudioRoutingMode, PlayerCommand};
+use mesh_audio_core::{AudioRoutingMode, PlayerCommand};
 
 use crate::host::parse_mac;
 

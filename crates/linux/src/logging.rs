@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use edge_bt_core::LogLevel;
+use mesh_audio_core::LogLevel;
 
 struct LoggerInner {
     level: LogLevel,

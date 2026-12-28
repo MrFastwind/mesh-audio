@@ -14,12 +14,12 @@ struct Proc {
 
 impl Proc {
     fn spawn(args: &[String], envs: &[(String, String)]) -> Self {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_edge-bt-linux"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mesh-audio-linux"));
         cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
         for (k, v) in envs {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().expect("spawn edge-bt-linux");
+        let mut child = cmd.spawn().expect("spawn mesh-audio-linux");
         let stdout = child.stdout.take().expect("stdout");
         let stderr = child.stderr.take().expect("stderr");
         let log = Arc::new(Mutex::new(String::new()));
@@ -88,7 +88,7 @@ fn pulse_capture_routes_audio_through_gateway_to_sink() {
     let b_ctrl = base + 10;
     let b_audio = base + 11;
 
-    let tmp = std::env::temp_dir().join(format!("edge-bt-audio-test-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("mesh-audio-audio-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
     let pacat_out = tmp.join("out.pcm");

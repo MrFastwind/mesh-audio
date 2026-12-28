@@ -54,7 +54,7 @@ impl TcpAudioTransport {
         let (tx, rx) = mpsc::sync_channel(SEND_QUEUE_LIMIT);
         let sender_shared = shared.clone();
         thread::Builder::new()
-            .name("edge-bt-audio-send".into())
+            .name("mesh-audio-audio-send".into())
             .spawn(move || sender_worker(rx, sender_shared))
             .map_err(|e| format!("spawn audio sender failed: {e}"))?;
         Ok(Self {
@@ -82,7 +82,7 @@ impl TcpAudioTransport {
                     }
                     let shared = self.shared.clone();
                     let _ = thread::Builder::new()
-                        .name("edge-bt-audio-recv".into())
+                        .name("mesh-audio-audio-recv".into())
                         .spawn(move || reader_worker(stream, peer, shared));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,

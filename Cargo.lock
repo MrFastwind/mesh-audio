@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "edge-bt-core"
+name = "mesh-audio-core"
 version = "0.1.0"
 
 [[package]]
-name = "edge-bt-linux"
+name = "mesh-audio-linux"
 version = "0.1.0"
 dependencies = [
- "edge-bt-core",
+ "mesh-audio-core",
 ]

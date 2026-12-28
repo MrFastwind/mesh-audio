@@ -610,7 +610,6 @@ impl<H: Host> Engine<H> {
         }
         if self.role == Role::Gateway || self.gateway_id == self.config.device_id {
             self.send_stepdown(2, self.epoch, self.last_now_us);
-            let _ = self.host.bt_disconnect();
             self.role = Role::Candidate;
             self.gateway_id = 0;
             self.pending_claim = None;
