@@ -145,6 +145,8 @@ fn ipc_controls_daemon_status_up_down_logs_and_shutdown() {
     assert_eq!(request(&mut stream, "PEERS"), Vec::<String>::new());
     assert_eq!(request(&mut stream, "DISCOVER"), vec!["OK"]);
     assert_eq!(request(&mut stream, "TAKE_LEADER"), vec!["OK"]);
+    assert_eq!(request(&mut stream, "PLAYER next"), vec!["OK"]);
+    assert_eq!(request(&mut stream, "PLAYER pause"), vec!["OK"]);
     assert_eq!(
         request(&mut stream, "SET_BT 1 80 -60 AA:BB:CC:DD:EE:07"),
         vec!["OK"]

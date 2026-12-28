@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::process::{Command, Stdio};
 
-use edge_bt_core::{Addr, AudioRoutingMode, Host, LogLevel, Role, State, Status};
+use edge_bt_core::{Addr, AudioRoutingMode, Host, LogLevel, PlayerCommand, Role, State, Status};
 
 use crate::audio::AudioPipeline;
 use crate::logging::Logger;
@@ -16,6 +16,7 @@ pub struct LinuxHost {
     pub seeds: Vec<SocketAddr>,
     pub sweep_addrs: Vec<Ipv4Addr>,
     pub bt_driver: BtDriver,
+    pub bt_endpoint: [u8; 6],
     pub logger: Logger,
     pub last_emitted: Option<(State, Role, u32)>,
     pub last_route: Option<(State, Role, u32, u32, AudioRoutingMode)>,
@@ -27,43 +28,7 @@ pub enum BtDriver {
     Bluetoothctl,
 }
 
-impl LinuxHost {
-    fn bt_call(&self, op: &str, endpoint: [u8; 6]) -> Result<(), Status> {
-        let mac = format_mac(endpoint);
-        let result = match self.bt_driver {
-            BtDriver::Noop => {
-                eprintln!("bt {op} {mac}");
-                Ok(())
-            }
-            BtDriver::Bluetoothctl => {
-                let status = Command::new("bluetoothctl")
-                    .args([op, &mac])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map_err(|_| Status::Io)?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(Status::Io)
-                }
-            }
-        };
-        match result {
-            Ok(()) => self.logger.log(
-                LogLevel::Info,
-                "bt",
-                &format!("bluetoothctl driver {op} {mac} ok"),
-            ),
-            Err(e) => self.logger.log(
-                LogLevel::Error,
-                "bt",
-                &format!("bluetoothctl driver {op} {mac} failed status={e:?}"),
-            ),
-        }
-        result
-    }
-}
+impl LinuxHost {}
 
 impl Host for LinuxHost {
     fn send_packet(&mut self, dst: &Addr, packet: &[u8]) -> Result<(), Status> {
@@ -158,36 +123,93 @@ impl Host for LinuxHost {
     }
 
     fn bt_connect(&mut self, endpoint: [u8; 6]) -> Result<(), Status> {
-        self.bt_call("connect", endpoint)
+        self.bt_endpoint = endpoint;
+        self.audio.set_bt_endpoint(endpoint);
+        let mac = format_mac(endpoint);
+        match self.bt_driver {
+            BtDriver::Noop => {
+                eprintln!("bt connect {mac}");
+            }
+            BtDriver::Bluetoothctl => {
+                let logger = self.logger.clone();
+                let ep = endpoint;
+                std::thread::spawn(move || {
+                    match Command::new("bluetoothctl")
+                        .args(["connect", &mac])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                    {
+                        Ok(status) if status.success() => logger.log(
+                            LogLevel::Info,
+                            "bt",
+                            &format!("bluetoothctl driver connect {mac} ok"),
+                        ),
+                        Ok(_status) if bluetooth_device_connected(ep) => logger.log(
+                            LogLevel::Info,
+                            "bt",
+                            &format!("bluetooth device {mac} already connected"),
+                        ),
+                        Ok(status) => logger.log(
+                            LogLevel::Error,
+                            "bt",
+                            &format!("bluetoothctl driver connect {mac} failed status={status:?}"),
+                        ),
+                        Err(e) => logger.log(
+                            LogLevel::Error,
+                            "bt",
+                            &format!("bluetoothctl driver connect {mac} failed: {e}"),
+                        ),
+                    }
+                });
+            }
+        }
+        self.audio.refresh_output_target();
+        Ok(())
     }
 
     fn bt_disconnect(&mut self) -> Result<(), Status> {
-        let result = match self.bt_driver {
+        let mac = format_mac(self.bt_endpoint);
+        match self.bt_driver {
             BtDriver::Noop => {
                 eprintln!("bt disconnect");
-                Ok(())
             }
             BtDriver::Bluetoothctl => {
-                let status = Command::new("bluetoothctl")
-                    .arg("disconnect")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map_err(|_| Status::Io)?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(Status::Io)
-                }
+                let logger = self.logger.clone();
+                let ep = self.bt_endpoint;
+                std::thread::spawn(move || {
+                    let result = if ep != [0u8; 6] {
+                        Command::new("bluetoothctl")
+                            .args(["disconnect", &mac])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                    } else {
+                        Command::new("bluetoothctl")
+                            .arg("disconnect")
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                    };
+                    match result {
+                        Ok(status) if status.success() => {
+                            logger.log(LogLevel::Info, "bt", &format!("bt disconnect {mac} ok"))
+                        }
+                        Ok(status) => logger.log(
+                            LogLevel::Error,
+                            "bt",
+                            &format!("bt disconnect {mac} failed status={status:?}"),
+                        ),
+                        Err(e) => logger.log(
+                            LogLevel::Error,
+                            "bt",
+                            &format!("bt disconnect {mac} failed: {e}"),
+                        ),
+                    }
+                });
             }
-        };
-        match result {
-            Ok(()) => self.logger.log(LogLevel::Info, "bt", "bt disconnect ok"),
-            Err(_) => self
-                .logger
-                .log(LogLevel::Error, "bt", "bt disconnect failed"),
         }
-        result
+        Ok(())
     }
 
     fn bt_write_pcm(
@@ -243,6 +265,43 @@ impl Host for LinuxHost {
             epoch
         );
         let _ = out.flush();
+    }
+
+    fn player_command_received(&mut self, command: PlayerCommand) {
+        let action = match command {
+            PlayerCommand::Play => "play",
+            PlayerCommand::Pause => "pause",
+            PlayerCommand::Next => "next",
+            PlayerCommand::Previous => "previous",
+            PlayerCommand::Stop => "stop",
+            PlayerCommand::Toggle => "play-pause",
+        };
+        self.logger.log(
+            LogLevel::Info,
+            "player",
+            &format!("executing playerctl {action}"),
+        );
+        let logger = self.logger.clone();
+        let action_string = action.to_string();
+        std::thread::spawn(
+            move || match Command::new("playerctl").arg(&action_string).status() {
+                Ok(status) if status.success() => logger.log(
+                    LogLevel::Info,
+                    "player",
+                    &format!("playerctl {action_string} ok"),
+                ),
+                Ok(status) => logger.log(
+                    LogLevel::Warn,
+                    "player",
+                    &format!("playerctl {action_string} exited status={status}"),
+                ),
+                Err(e) => logger.log(
+                    LogLevel::Warn,
+                    "player",
+                    &format!("playerctl {action_string} failed: {e}"),
+                ),
+            },
+        );
     }
 
     fn audio_route_changed(
@@ -320,6 +379,179 @@ pub fn from_socket_addr(a: SocketAddr) -> Addr {
             }
         }
     }
+}
+
+pub fn bluetooth_adapter_present() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/bluetooth") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("hci") && !name.contains(':') {
+                return true;
+            }
+        }
+    }
+    Command::new("bluetoothctl")
+        .arg("list")
+        .output()
+        .map(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Controller")
+        })
+        .unwrap_or(false)
+}
+
+pub fn bluetooth_device_connected(ep: [u8; 6]) -> bool {
+    let mac = format_mac(ep);
+    Command::new("bluetoothctl")
+        .args(["info", &mac])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.trim() == "Connected: yes")
+        })
+        .unwrap_or(false)
+}
+
+pub fn bluetooth_device_name(ep: [u8; 6]) -> Option<String> {
+    let mac = format_mac(ep);
+    let out = Command::new("bluetoothctl")
+        .args(["info", &mac])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(name) = t.strip_prefix("Name:") {
+            let name = name.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Detect a connected (preferred) or paired Bluetooth audio device.
+pub fn detect_bt_audio_device() -> Option<([u8; 6], String)> {
+    if let Some(found) = scan_bt_audio_devices("Connected", true) {
+        return Some(found);
+    }
+    scan_bt_audio_devices("Paired", false)
+}
+
+fn scan_bt_audio_devices(filter: &str, must_be_connected: bool) -> Option<([u8; 6], String)> {
+    let out = Command::new("bluetoothctl")
+        .args(["devices", filter])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("Device ") else {
+            continue;
+        };
+        let mut parts = rest.splitn(2, ' ');
+        let Some(mac) = parts.next() else {
+            continue;
+        };
+        let fallback_name = parts.next().unwrap_or("").trim().to_string();
+        let Ok(ep) = parse_mac(mac) else {
+            continue;
+        };
+        if ep == [0u8; 6] {
+            continue;
+        }
+        let Ok(info) = Command::new("bluetoothctl").args(["info", mac]).output() else {
+            continue;
+        };
+        if !info.status.success() {
+            continue;
+        }
+        let info_text = String::from_utf8_lossy(&info.stdout);
+        let is_audio = info_text.contains("Audio Sink")
+            || info_text.contains("Icon: audio-")
+            || info_text.contains("audio-headset")
+            || info_text.contains("audio-headphones");
+        if !is_audio {
+            continue;
+        }
+        let connected = info_text.lines().any(|l| l.trim() == "Connected: yes");
+        let paired = info_text.lines().any(|l| l.trim() == "Paired: yes");
+        if must_be_connected && !connected {
+            continue;
+        }
+        if !must_be_connected && !paired {
+            continue;
+        }
+        let mut name = fallback_name;
+        for l in info_text.lines() {
+            if let Some(n) = l.trim().strip_prefix("Name:") {
+                let n = n.trim();
+                if !n.is_empty() {
+                    name = n.to_string();
+                }
+                break;
+            }
+        }
+        return Some((ep, name));
+    }
+    None
+}
+
+/// Read BlueZ connection status and RSSI for endpoint.
+pub fn bluetooth_link_sample(ep: [u8; 6]) -> Option<(bool, Option<i8>)> {
+    if ep == [0u8; 6] {
+        return None;
+    }
+    let mac = format_mac(ep);
+    let out = Command::new("bluetoothctl")
+        .args(["info", &mac])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut connected = false;
+    let mut rssi = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t == "Connected: yes" {
+            connected = true;
+        } else if let Some(rest) = t.strip_prefix("RSSI:") {
+            let raw = rest.trim();
+            let parsed = if let Some(start) = raw.find('(') {
+                raw[start + 1..]
+                    .split(')')
+                    .next()
+                    .and_then(|v| v.trim().parse::<i8>().ok())
+            } else {
+                raw.parse::<i8>().ok()
+            };
+            if let Some(v) = parsed {
+                if (-120..=0).contains(&v) {
+                    rssi = Some(v);
+                }
+            }
+        }
+    }
+    Some((connected, rssi))
+}
+
+pub fn rssi_to_quality(rssi: i8) -> u8 {
+    (((i32::from(rssi) + 90) * 100) / 60).clamp(0, 100) as u8
+}
+
+pub fn detect_connected_bt_audio() -> Option<([u8; 6], String)> {
+    detect_bt_audio_device()
 }
 
 pub fn format_mac(ep: [u8; 6]) -> String {

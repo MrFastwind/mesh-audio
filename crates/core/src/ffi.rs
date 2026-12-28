@@ -4,7 +4,9 @@ use std::ffi::{c_char, c_void, CString};
 use std::os::raw::c_int;
 use std::ptr;
 
-use crate::engine::{Addr, AudioRoutingMode, Config, Engine, Host, LogLevel, Role, State, Status};
+use crate::engine::{
+    Addr, AudioRoutingMode, Config, Engine, Host, LogLevel, PlayerCommand, Role, State, Status,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -42,6 +44,7 @@ pub struct EbtCallbacks {
     pub state_changed: Option<unsafe extern "C" fn(*mut c_void, State, Role, u32)>,
     pub audio_route_changed:
         Option<unsafe extern "C" fn(*mut c_void, State, Role, u32, *const EbtAddr, u32, u8)>,
+    pub player_command: Option<unsafe extern "C" fn(*mut c_void, u8)>,
     pub log: Option<unsafe extern "C" fn(*mut c_void, LogLevel, *const c_char, *const c_char)>,
 }
 
@@ -178,6 +181,12 @@ impl Host for CffiHost {
                     routing_mode as u8,
                 )
             };
+        }
+    }
+
+    fn player_command_received(&mut self, command: PlayerCommand) {
+        if let Some(callback) = self.callbacks.player_command {
+            unsafe { callback(self.callbacks.user, command as u8) };
         }
     }
 
@@ -521,6 +530,65 @@ pub unsafe extern "C" fn ebt_audio_routing_enabled(ctx: *const ebt_ctx) -> c_int
         1
     } else {
         0
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ebt_send_player_command(
+    ctx: *mut ebt_ctx,
+    command: u8,
+    now_us: u64,
+) -> c_int {
+    let Some(ctx) = ctx.as_mut() else {
+        return err(Status::Invalid);
+    };
+    let Some(command) = PlayerCommand::from_u8(command) else {
+        return err(Status::Invalid);
+    };
+    match ctx.engine.send_player_command(command, now_us) {
+        Ok(()) => err(Status::Ok),
+        Err(status) => err(status),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ebt_set_bt_device_info(
+    ctx: *mut ebt_ctx,
+    endpoint: *const u8,
+    name: *const c_char,
+) -> c_int {
+    let Some(ctx) = ctx.as_mut() else {
+        return err(Status::Invalid);
+    };
+    if endpoint.is_null() {
+        return err(Status::Invalid);
+    }
+    let mut ep = [0u8; 6];
+    unsafe { ptr::copy_nonoverlapping(endpoint, ep.as_mut_ptr(), 6) };
+    let name = if name.is_null() {
+        ""
+    } else {
+        match unsafe { std::ffi::CStr::from_ptr(name) }.to_str() {
+            Ok(s) => s,
+            Err(_) => return err(Status::Invalid),
+        }
+    };
+    ctx.engine.set_bt_device_info(ep, name);
+    err(Status::Ok)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ebt_request_promote(
+    ctx: *mut ebt_ctx,
+    device_id: u32,
+    now_us: u64,
+) -> c_int {
+    let Some(ctx) = ctx.as_mut() else {
+        return err(Status::Invalid);
+    };
+    match ctx.engine.request_promote(device_id, now_us) {
+        Ok(()) => err(Status::Ok),
+        Err(status) => err(status),
     }
 }
 

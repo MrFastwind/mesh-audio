@@ -12,6 +12,7 @@ public final class NativeCore {
         void onWritePcm(short[] samples, int frames, int channels, int sampleRate);
         void onStateChanged(int state, int role, int epoch);
         void onAudioRouteChanged(int state, int role, int gatewayId, int epoch, int mode);
+        void onPlayerCommand(int command);
         void onLog(int level, String component, String message);
     }
 
@@ -50,6 +51,7 @@ public final class NativeCore {
     public static native int[] getPeers(long ctx);
     public static native int addPairedDevice(long ctx, int deviceId);
     public static native int setLocalName(long ctx, String name);
+    public static native int setBtDeviceInfo(long ctx, byte[] endpoint, String name);
     public static native String[] getPeerNames(long ctx);
     public static native int discover(long ctx, long nowUs);
     public static native int takeLeader(long ctx, long nowUs);
@@ -57,6 +59,8 @@ public final class NativeCore {
     public static native int setAudioRoutingMode(long ctx, int mode, long nowUs);
     public static native int audioRoutingEnabled(long ctx);
     public static native int audioRoutingMode(long ctx);
+    public static native int sendPlayerCommand(long ctx, int command, long nowUs);
+    public static native int requestPromote(long ctx, int deviceId, long nowUs);
     public static native int acceptDevice(long ctx, int deviceId, long nowUs);
     public static native int rejectDevice(long ctx, int deviceId, long nowUs);
     public static native int unpairDevice(long ctx, int deviceId, long nowUs);

@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio::{AudioConfig, AudioPipeline};
@@ -24,6 +25,7 @@ struct Args {
     audio_port: u16,
     bt_capable: bool,
     bt_endpoint: [u8; 6],
+    bt_name: String,
     bt_driver: String,
     bt_quality: u8,
     heartbeat_ms: u32,
@@ -57,6 +59,7 @@ impl Default for Args {
             audio_port: 47101,
             bt_capable: false,
             bt_endpoint: [0u8; 6],
+            bt_name: String::new(),
             bt_driver: "auto".into(),
             bt_quality: 100,
             heartbeat_ms: 1000,
@@ -157,7 +160,7 @@ fn usage() {
          --control-port N (default 47100)\n\
          --audio-port N (default 47101)\n\
          --bt-capable\n\
-         --bt-endpoint XX:XX:XX:XX:XX:XX\n\
+         --bt-endpoint XX:XX:XX:XX:XX:XX --bt-name NAME\n\
          --bt-driver auto|noop|bluetoothctl\n\
          --bt-quality 0..100\n\
          --heartbeat-ms N --peer-timeout-ms N --switch-margin-pct N --dwell-ms N --cooldown-ms N\n\
@@ -208,6 +211,7 @@ fn parse_args() -> Result<Args, String> {
             "--bt-endpoint" => {
                 out.bt_endpoint = parse_mac(&next_val(&args, &mut i, "--bt-endpoint")?)?;
             }
+            "--bt-name" => out.bt_name = next_val(&args, &mut i, "--bt-name")?,
             "--bt-driver" => out.bt_driver = next_val(&args, &mut i, "--bt-driver")?,
             "--bt-quality" => {
                 out.bt_quality =
@@ -484,6 +488,28 @@ fn handle_ipc_request(
                 Err(e) => format!("ERR audio_route failed {e:?}"),
             }
         }
+        Request::PlayerCommand(command) => match engine.send_player_command(command, now_us) {
+            Ok(()) => {
+                logger.log(
+                    LogLevel::Info,
+                    "ipc",
+                    &format!("player command requested {}", command.as_str()),
+                );
+                "OK".to_string()
+            }
+            Err(e) => format!("ERR player_command failed {e:?}"),
+        },
+        Request::Promote(device_id) => match engine.request_promote(device_id, now_us) {
+            Ok(()) => {
+                logger.log(
+                    LogLevel::Info,
+                    "ipc",
+                    &format!("promote requested device_id={device_id}"),
+                );
+                "OK".to_string()
+            }
+            Err(e) => format!("ERR promote failed {e:?}"),
+        },
         Request::TakeLeader => match engine.take_leader(now_us) {
             Ok(()) => {
                 logger.log(LogLevel::Info, "ipc", "take leader requested");
@@ -588,7 +614,7 @@ fn handle_ipc_request(
 }
 
 fn main() {
-    let args = match parse_args() {
+    let mut args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}");
@@ -609,6 +635,36 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !args.bt_capable && args.bt_driver == "auto" && host::bluetooth_adapter_present() {
+        args.bt_capable = true;
+        logger.log(
+            LogLevel::Info,
+            "bt",
+            "auto-detected Bluetooth adapter; enabling Bluetooth capability",
+        );
+    }
+    if args.bt_capable && args.bt_endpoint == [0u8; 6] {
+        if let Some((endpoint, name)) = host::detect_connected_bt_audio() {
+            args.bt_endpoint = endpoint;
+            if args.bt_name.is_empty() {
+                args.bt_name = name;
+            }
+            logger.log(
+                LogLevel::Info,
+                "bt",
+                &format!(
+                    "detected connected Bluetooth audio device {} ({})",
+                    host::format_mac(endpoint),
+                    args.bt_name
+                ),
+            );
+        }
+    }
+    if args.bt_capable && args.bt_endpoint != [0u8; 6] && args.bt_name.is_empty() {
+        if let Some(name) = host::bluetooth_device_name(args.bt_endpoint) {
+            args.bt_name = name;
+        }
+    }
     let requested_driver = match args.audio_driver.as_str() {
         "auto" => {
             let has_runtime = std::env::var_os("PIPEWIRE_RUNTIME_DIR").is_some()
@@ -642,6 +698,9 @@ fn main() {
         },
         logger.clone(),
     );
+    if args.bt_capable {
+        audio_pipeline.set_bt_endpoint(args.bt_endpoint);
+    }
     let paired_path = args
         .paired_file
         .clone()
@@ -762,6 +821,7 @@ fn main() {
         seeds: args.peers.clone(),
         sweep_addrs: local_sweep_addrs(),
         bt_driver,
+        bt_endpoint: args.bt_endpoint,
         logger: logger.clone(),
         last_emitted: None,
         last_route: None,
@@ -792,6 +852,9 @@ fn main() {
     };
     install_signal_handlers();
     let start = Instant::now();
+    if args.bt_capable {
+        engine.set_bt_device_info(args.bt_endpoint, &args.bt_name);
+    }
     if let Err(e) = engine.set_local_name(&hostname()) {
         logger.log(
             LogLevel::Warn,
@@ -817,7 +880,22 @@ fn main() {
     }
     if args.bt_capable {
         let now_us = start.elapsed().as_micros() as u64;
-        if let Err(e) = engine.on_bt_link(true, args.bt_endpoint, -50, args.bt_quality, now_us) {
+        let linked = args.bt_endpoint != [0u8; 6];
+        let (linked, rssi, quality) = if bt_driver == BtDriver::Noop {
+            if linked {
+                (true, -50, args.bt_quality)
+            } else {
+                (false, -100, 0)
+            }
+        } else {
+            match host::bluetooth_link_sample(args.bt_endpoint) {
+                Some((true, Some(r))) => (true, r, host::rssi_to_quality(r)),
+                Some((true, None)) => (true, -50, args.bt_quality),
+                _ => (false, -100, 0),
+            }
+        };
+        let result = engine.on_bt_link(linked, args.bt_endpoint, rssi, quality, now_us);
+        if let Err(e) = result {
             logger.log(
                 LogLevel::Error,
                 "bt",
@@ -826,9 +904,38 @@ fn main() {
             eprintln!("error: on_bt_link: {e:?}");
         }
     }
+    let bt_monitor_endpoint = Arc::new(Mutex::new(args.bt_endpoint));
+    let bt_monitor_ep = bt_monitor_endpoint.clone();
+    let bt_fallback_quality = args.bt_quality;
+    let bt_monitor_enabled = args.bt_capable && bt_driver != BtDriver::Noop;
+    let (bt_tx, bt_rx) = mpsc::channel();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !bt_monitor_enabled {
+            continue;
+        }
+        let ep = bt_monitor_ep.lock().map(|v| *v).unwrap_or([0u8; 6]);
+        if ep == [0u8; 6] {
+            continue;
+        }
+        if let Some((connected, rssi)) = host::bluetooth_link_sample(ep) {
+            let (rssi_dbm, quality) = if connected {
+                match rssi {
+                    Some(r) => (r, host::rssi_to_quality(r)),
+                    None => (-50, bt_fallback_quality),
+                }
+            } else {
+                (-100, 0)
+            };
+            let _ = bt_tx.send((connected, rssi_dbm, quality));
+        }
+    });
     let mut buf = [0u8; 2048];
     let mut shutdown_requested = false;
+    let mut last_bt_sample: Option<(bool, i8, u8)> = None;
     let mut last_paired_check_us = 0u64;
+    let mut last_audio_sync_us = 0u64;
+    let mut last_route_key = (0u32, 0u32, 0u32);
     loop {
         let now_us = start.elapsed().as_micros() as u64;
         loop {
@@ -857,6 +964,38 @@ fn main() {
             );
         }
         let _ = engine.tick(now_us);
+        let snap = engine.snapshot();
+        let (bt_capable, bt_endpoint) = {
+            let cfg = engine.config();
+            (cfg.bt_capable, cfg.bt_endpoint)
+        };
+        if let Ok(mut ep) = bt_monitor_endpoint.lock() {
+            *ep = if bt_capable { bt_endpoint } else { [0u8; 6] };
+        }
+        let mut latest_bt_sample = None;
+        while let Ok(sample) = bt_rx.try_recv() {
+            latest_bt_sample = Some(sample);
+        }
+        if let Some(sample) = latest_bt_sample {
+            if last_bt_sample != Some(sample) {
+                last_bt_sample = Some(sample);
+                if bt_capable && bt_endpoint != [0u8; 6] {
+                    let (connected, rssi, quality) = sample;
+                    let _ = engine.on_bt_link(connected, bt_endpoint, rssi, quality, now_us);
+                }
+            }
+        }
+        if bt_capable {
+            audio_pipeline.set_bt_endpoint(bt_endpoint);
+        } else {
+            audio_pipeline.set_bt_endpoint([0u8; 6]);
+        }
+        let route_key = (snap.role as u32, snap.gateway_id, snap.epoch);
+        if route_key != last_route_key || now_us.saturating_sub(last_audio_sync_us) >= 1_000_000 {
+            last_route_key = route_key;
+            last_audio_sync_us = now_us;
+            audio_pipeline.refresh_output_target();
+        }
         if now_us.saturating_sub(last_paired_check_us) >= 500_000 {
             last_paired_check_us = now_us;
             let trusted: Vec<u32> = engine

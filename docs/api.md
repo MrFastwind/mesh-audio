@@ -1,4 +1,4 @@
-# Local Manager API (v9 draft)
+# Local Manager API (v12 draft)
 
 Language-neutral contract between the Local Manager core and platform adapters (Linux, Android via JNI). Core owns protocol, state machine, membership/trust, election policy, routing decisions, jitter queues, and gateway mixing. Platform adapters own TCP/UDP sockets, Bluetooth, audio pipeline devices, persisted paired-device storage, and signal measurement.
 
@@ -12,7 +12,7 @@ Language-neutral contract between the Local Manager core and platform adapters (
 ## Common types
 
 ```c
-#define EBT_ABI_VERSION 9
+#define EBT_ABI_VERSION 12
 
 typedef struct ebt_ctx ebt_ctx;
 
@@ -128,6 +128,9 @@ typedef struct ebt_callbacks {
                                 const ebt_addr *gateway, uint32_t epoch,
                                 uint8_t routing_enabled);
 
+    /* Local player command received (gateway-originated). */
+    void (*player_command)(void *user, uint8_t command);
+
     /* Structured log callback; optional. */
     void (*log)(void *user, ebt_log_level level,
                 const char *component, const char *message);
@@ -152,6 +155,9 @@ int ebt_set_audio_routing(ebt_ctx *ctx, uint8_t enabled, uint64_t now_us);
 int ebt_set_audio_routing_mode(ebt_ctx *ctx, uint8_t mode, uint64_t now_us);
 int ebt_audio_routing_enabled(const ebt_ctx *ctx);
 int ebt_audio_routing_mode(const ebt_ctx *ctx);
+int ebt_send_player_command(ebt_ctx *ctx, uint8_t command, uint64_t now_us);
+int ebt_request_promote(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
+int ebt_set_bt_device_info(ebt_ctx *ctx, const uint8_t endpoint[6], const char *name);
 int ebt_accept_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
 int ebt_reject_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
 int ebt_unpair_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);

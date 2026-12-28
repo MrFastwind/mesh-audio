@@ -58,6 +58,9 @@ pub enum MessageType {
     PairReject = 0x0D,
     PairConfirm = 0x0E,
     AudioRoute = 0x0F,
+    PlayerCtl = 0x10,
+    PromotePeer = 0x11,
+    BtInfo = 0x12,
 }
 
 impl MessageType {
@@ -78,6 +81,9 @@ impl MessageType {
             0x0D => Ok(Self::PairReject),
             0x0E => Ok(Self::PairConfirm),
             0x0F => Ok(Self::AudioRoute),
+            0x10 => Ok(Self::PlayerCtl),
+            0x11 => Ok(Self::PromotePeer),
+            0x12 => Ok(Self::BtInfo),
             other => Err(ProtocolError::UnsupportedType(other)),
         }
     }
@@ -530,6 +536,87 @@ impl AudioRoutePayload {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerCtlPayload {
+    pub command: u8,
+    pub reserved: u8,
+}
+
+impl PlayerCtlPayload {
+    pub fn encode(&self) -> [u8; 2] {
+        [self.command, self.reserved]
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        if buf.len() != 2 {
+            return Err(ProtocolError::InvalidPayload("player_ctl length"));
+        }
+        if buf[0] > 5 {
+            return Err(ProtocolError::InvalidPayload("player_ctl command"));
+        }
+        Ok(Self {
+            command: buf[0],
+            reserved: buf[1],
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromotePayload {
+    pub device_id: u32,
+}
+
+impl PromotePayload {
+    pub fn encode(&self) -> [u8; 4] {
+        self.device_id.to_be_bytes()
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        if buf.len() != 4 {
+            return Err(ProtocolError::InvalidPayload("promote length"));
+        }
+        Ok(Self {
+            device_id: u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtInfoPayload {
+    pub endpoint: [u8; 6],
+    pub name: String,
+}
+
+impl BtInfoPayload {
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        let name = self.name.as_bytes();
+        if name.len() > 63 {
+            return Err(ProtocolError::InvalidPayload("bt_info name length"));
+        }
+        let mut out = Vec::with_capacity(7 + name.len());
+        out.extend_from_slice(&self.endpoint);
+        out.push(name.len() as u8);
+        out.extend_from_slice(name);
+        Ok(out)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
+        if buf.len() < 7 {
+            return Err(ProtocolError::InvalidPayload("bt_info too short"));
+        }
+        let name_len = buf[6] as usize;
+        if name_len > 63 || buf.len() != 7 + name_len {
+            return Err(ProtocolError::InvalidPayload("bt_info length"));
+        }
+        let name = std::str::from_utf8(&buf[7..])
+            .map_err(|_| ProtocolError::InvalidPayload("bt_info utf8"))?
+            .to_owned();
+        let mut endpoint = [0u8; 6];
+        endpoint.copy_from_slice(&buf[0..6]);
+        Ok(Self { endpoint, name })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AudioFrame<'a> {
     pub header: AudioPayloadHeader,
@@ -553,6 +640,9 @@ pub enum Payload<'a> {
     PairReject(PairPayload),
     PairConfirm(PairPayload),
     AudioRoute(AudioRoutePayload),
+    PlayerCtl(PlayerCtlPayload),
+    PromotePeer(PromotePayload),
+    BtInfo(BtInfoPayload),
 }
 
 pub fn parse_payload<'a>(header: &Header, payload: &'a [u8]) -> Result<Payload<'a>, ProtocolError> {
@@ -602,6 +692,9 @@ pub fn parse_payload<'a>(header: &Header, payload: &'a [u8]) -> Result<Payload<'
         MessageType::PairReject => Ok(Payload::PairReject(PairPayload::decode(payload)?)),
         MessageType::PairConfirm => Ok(Payload::PairConfirm(PairPayload::decode(payload)?)),
         MessageType::AudioRoute => Ok(Payload::AudioRoute(AudioRoutePayload::decode(payload)?)),
+        MessageType::PlayerCtl => Ok(Payload::PlayerCtl(PlayerCtlPayload::decode(payload)?)),
+        MessageType::PromotePeer => Ok(Payload::PromotePeer(PromotePayload::decode(payload)?)),
+        MessageType::BtInfo => Ok(Payload::BtInfo(BtInfoPayload::decode(payload)?)),
     }
 }
 
@@ -723,5 +816,40 @@ mod tests {
         assert_eq!(decoded.mode, 2);
         assert!(AudioRoutePayload::decode(&[1]).is_err());
         assert!(AudioRoutePayload::decode(&[3, 0]).is_err());
+    }
+
+    #[test]
+    fn bt_info_payload_roundtrip_and_validation() {
+        let payload = BtInfoPayload {
+            endpoint: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01],
+            name: "Headset".into(),
+        };
+        let encoded = payload.encode().unwrap();
+        assert_eq!(BtInfoPayload::decode(&encoded).unwrap(), payload);
+        assert!(BtInfoPayload::decode(&[]).is_err());
+        assert!(BtInfoPayload::decode(&encoded[..encoded.len() - 1]).is_err());
+        assert!(BtInfoPayload::decode(&[0u8; 7]).is_ok());
+        assert!(BtInfoPayload::decode(&[
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 4, 0xFF, 0xFE, 0xFD, 0xFC
+        ])
+        .is_err());
+        let too_long = BtInfoPayload {
+            endpoint: [0u8; 6],
+            name: "x".repeat(64),
+        };
+        assert!(too_long.encode().is_err());
+    }
+
+    #[test]
+    fn player_ctl_payload_roundtrip_and_validation() {
+        let payload = PlayerCtlPayload {
+            command: 2,
+            reserved: 0,
+        }
+        .encode();
+        assert_eq!(payload, [2, 0]);
+        assert_eq!(PlayerCtlPayload::decode(&payload).unwrap().command, 2);
+        assert!(PlayerCtlPayload::decode(&[2]).is_err());
+        assert!(PlayerCtlPayload::decode(&[6, 0]).is_err());
     }
 }

@@ -14,6 +14,7 @@ typedef struct JniCtx {
     jmethodID on_write_pcm;
     jmethodID on_state_changed;
     jmethodID on_audio_route_changed;
+    jmethodID on_player_command;
     jmethodID on_log;
     ebt_ctx *core;
 } JniCtx;
@@ -145,6 +146,17 @@ static void cb_audio_route_changed(void *user, ebt_state state, ebt_role role,
     release_env(ctx, attached);
 }
 
+static void cb_player_command(void *user, uint8_t command) {
+    JniCtx *ctx = (JniCtx *)user;
+    int attached = 0;
+    JNIEnv *env = get_env(ctx, &attached);
+    if (!env) return;
+    (*env)->CallVoidMethod(env, ctx->callbacks, ctx->on_player_command,
+                           (jint)command);
+    clear_exception(env);
+    release_env(ctx, attached);
+}
+
 static void cb_log(void *user, ebt_log_level level, const char *component, const char *message) {
     JniCtx *ctx = (JniCtx *)user;
     int attached = 0;
@@ -201,11 +213,12 @@ Java_com_edgebt_app_NativeCore_create(
     ctx->on_write_pcm = (*env)->GetMethodID(env, cb_class, "onWritePcm", "([SIII)V");
     ctx->on_state_changed = (*env)->GetMethodID(env, cb_class, "onStateChanged", "(III)V");
     ctx->on_audio_route_changed = (*env)->GetMethodID(env, cb_class, "onAudioRouteChanged", "(IIIII)V");
+    ctx->on_player_command = (*env)->GetMethodID(env, cb_class, "onPlayerCommand", "(I)V");
     ctx->on_log = (*env)->GetMethodID(env, cb_class, "onLog", "(ILjava/lang/String;Ljava/lang/String;)V");
     (*env)->DeleteLocalRef(env, cb_class);
     if (!ctx->on_send_packet || !ctx->on_bt_connect || !ctx->on_bt_disconnect ||
         !ctx->on_write_pcm || !ctx->on_state_changed ||
-        !ctx->on_audio_route_changed || !ctx->on_log) {
+        !ctx->on_audio_route_changed || !ctx->on_player_command || !ctx->on_log) {
         clear_exception(env);
         (*env)->DeleteGlobalRef(env, ctx->callbacks);
         free(ctx);
@@ -237,6 +250,7 @@ Java_com_edgebt_app_NativeCore_create(
     cb.bt_write_pcm = cb_write_pcm;
     cb.state_changed = cb_state_changed;
     cb.audio_route_changed = cb_audio_route_changed;
+    cb.player_command = cb_player_command;
     cb.log = cb_log;
 
     if (ebt_create(&cfg, &cb, &ctx->core) != EBT_OK) {
@@ -415,6 +429,41 @@ Java_com_edgebt_app_NativeCore_audioRoutingMode(
     (void)env; (void)clazz;
     JniCtx *ctx = (JniCtx *)(intptr_t)handle;
     return ctx && ctx->core ? ebt_audio_routing_mode(ctx->core) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_edgebt_app_NativeCore_sendPlayerCommand(
+    JNIEnv *env, jclass clazz, jlong handle, jint command, jlong now_us) {
+    (void)env; (void)clazz;
+    JniCtx *ctx = (JniCtx *)(intptr_t)handle;
+    return ctx && ctx->core
+        ? ebt_send_player_command(ctx->core, (uint8_t)command, (uint64_t)now_us)
+        : EBT_ERR_INVALID;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_edgebt_app_NativeCore_setBtDeviceInfo(
+    JNIEnv *env, jclass clazz, jlong handle, jbyteArray endpoint, jstring name) {
+    (void)clazz;
+    JniCtx *ctx = (JniCtx *)(intptr_t)handle;
+    if (!ctx || !ctx->core || !endpoint) return EBT_ERR_INVALID;
+    if ((*env)->GetArrayLength(env, endpoint) < 6) return EBT_ERR_INVALID;
+    uint8_t ep[6];
+    (*env)->GetByteArrayRegion(env, endpoint, 0, 6, (jbyte *)ep);
+    const char *cname = name ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
+    int rc = ebt_set_bt_device_info(ctx->core, ep, cname ? cname : "");
+    if (cname) (*env)->ReleaseStringUTFChars(env, name, cname);
+    return rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_edgebt_app_NativeCore_requestPromote(
+    JNIEnv *env, jclass clazz, jlong handle, jint device_id, jlong now_us) {
+    (void)env; (void)clazz;
+    JniCtx *ctx = (JniCtx *)(intptr_t)handle;
+    return ctx && ctx->core
+        ? ebt_request_promote(ctx->core, (uint32_t)device_id, (uint64_t)now_us)
+        : EBT_ERR_INVALID;
 }
 
 JNIEXPORT jintArray JNICALL

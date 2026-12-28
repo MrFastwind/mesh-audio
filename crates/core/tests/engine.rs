@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use edge_bt_core::protocol::{parse, MessageType};
-use edge_bt_core::{Addr, Config, Engine, Host, Role, State, Status};
+use edge_bt_core::{Addr, Config, Engine, Host, PlayerCommand, Role, State, Status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PcmCall {
@@ -21,6 +21,7 @@ struct MockShared {
     pcm: Vec<PcmCall>,
     states: Vec<(State, Role, u32)>,
     routes: Vec<(State, Role, u32, u32)>,
+    player_commands: Vec<PlayerCommand>,
 }
 
 struct MockHost {
@@ -80,6 +81,10 @@ impl Host for MockHost {
             .routes
             .push((state, role, gateway_id, epoch));
     }
+
+    fn player_command_received(&mut self, command: PlayerCommand) {
+        self.shared.borrow_mut().player_commands.push(command);
+    }
 }
 
 struct Node {
@@ -116,7 +121,7 @@ fn make_node(
     let mut config = config_override.unwrap_or_else(|| base_config(id, bt_capable));
     config.device_id = id;
     config.bt_capable = bt_capable;
-    let endpoint = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, id as u8];
+    let endpoint = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x10 + id as u8];
     if bt_capable {
         config.bt_endpoint = endpoint;
     }
@@ -661,6 +666,134 @@ fn non_bt_device_can_be_gateway_and_bt_quality_still_ranks_auto() {
     }
     assert_eq!(mixed[1].engine.snapshot().gateway_id, 3);
     assert_eq!(mixed[0].engine.audio_routing_mode(), AudioRoutingMode::Auto);
+}
+
+#[test]
+fn player_commands_sent_by_gateway_reach_all_devices() {
+    let mut nodes = vec![
+        make_node(1, true, 100, None, None),
+        make_node(2, false, 0, None, None),
+        make_node(3, false, 0, None, None),
+    ];
+    pair_all(&mut nodes);
+    let active = [true, true, true];
+    pump(&mut nodes, 0, &active);
+    pump(&mut nodes, ms(100), &active);
+    assert_eq!(nodes[0].engine.snapshot().role, Role::Gateway);
+    for node in &nodes {
+        node.shared.borrow_mut().player_commands.clear();
+    }
+    nodes[0]
+        .engine
+        .send_player_command(PlayerCommand::Next, ms(150))
+        .unwrap();
+    pump(&mut nodes, ms(150), &active);
+    pump(&mut nodes, ms(200), &active);
+    for node in &nodes {
+        assert_eq!(
+            node.shared.borrow().player_commands,
+            vec![PlayerCommand::Next]
+        );
+    }
+    assert!(nodes[1]
+        .engine
+        .send_player_command(PlayerCommand::Pause, ms(250))
+        .is_err());
+}
+
+#[test]
+fn remote_promote_request_promotes_target_and_switches_manual() {
+    use edge_bt_core::AudioRoutingMode;
+    let mut nodes = vec![
+        make_node(1, true, 100, None, None),
+        make_node(2, false, 0, None, None),
+    ];
+    pair_all(&mut nodes);
+    let active = [true, true];
+    for t in (0u64..=300).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[0].engine.snapshot().role, Role::Gateway);
+    nodes[0].engine.request_promote(2, ms(350)).unwrap();
+    for t in (400u64..=900).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[1].engine.snapshot().role, Role::Gateway);
+    assert_eq!(nodes[1].engine.snapshot().gateway_id, 2);
+    assert_eq!(nodes[0].engine.snapshot().gateway_id, 2);
+    assert_eq!(
+        nodes[0].engine.audio_routing_mode(),
+        AudioRoutingMode::Manual
+    );
+    assert_eq!(
+        nodes[1].engine.audio_routing_mode(),
+        AudioRoutingMode::Manual
+    );
+}
+
+#[test]
+fn low_bt_quality_switches_gateway_bypassing_cooldown() {
+    let mut cfg_a = base_config(1, true);
+    cfg_a.cooldown_ms = 10_000;
+    cfg_a.dwell_ms = 100;
+    cfg_a.peer_timeout_ms = 600;
+    let mut cfg_b = base_config(2, true);
+    cfg_b.cooldown_ms = 10_000;
+    cfg_b.dwell_ms = 100;
+    cfg_b.peer_timeout_ms = 600;
+    let mut nodes = vec![
+        make_node(1, true, 100, None, Some(cfg_a)),
+        make_node(2, true, 60, None, Some(cfg_b)),
+    ];
+    pair_all(&mut nodes);
+    let active = [true, true];
+    for t in (0u64..=300).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[0].engine.snapshot().gateway_id, 1);
+    let endpoint = nodes[0].endpoint;
+    nodes[0]
+        .engine
+        .on_bt_link(true, endpoint, -80, 20, ms(400))
+        .unwrap();
+    for t in (400u64..=1100).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[1].engine.snapshot().role, Role::Gateway);
+    assert_eq!(nodes[1].engine.snapshot().gateway_id, 2);
+    assert_eq!(nodes[0].engine.snapshot().gateway_id, 2);
+}
+
+#[test]
+fn shared_bt_info_lets_new_gateway_reconnect_same_device() {
+    let mut nodes = vec![
+        make_node(1, true, 100, None, None),
+        make_node(2, true, 30, None, None),
+    ];
+    pair_all(&mut nodes);
+    let active = [true, true];
+    for t in (0u64..=300).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[0].engine.snapshot().role, Role::Gateway);
+    let ep_a = nodes[0].endpoint;
+    let ep_b = nodes[1].endpoint;
+    assert_ne!(ep_a, ep_b);
+    nodes[0].engine.set_bt_device_info(ep_a, "Headset");
+    for t in (400u64..=700).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    let shared = nodes[1].engine.peer_bt_info(1).expect("shared bt info");
+    assert_eq!(shared.0, ep_a);
+    assert_eq!(shared.1, "Headset");
+    nodes[1].engine.take_leader(ms(800)).unwrap();
+    for t in (800u64..=1200).step_by(100) {
+        pump(&mut nodes, ms(t), &active);
+    }
+    assert_eq!(nodes[1].engine.snapshot().role, Role::Gateway);
+    assert_eq!(nodes[1].engine.config().bt_endpoint, ep_a);
+    assert!(nodes[1].shared.borrow().bt_connects.contains(&ep_a));
+    assert!(nodes[0].shared.borrow().bt_disconnects > 0);
 }
 
 #[test]

@@ -44,7 +44,7 @@ Linux paths: config `~/.config/edge-bt/edge-bt.env` (`EDGE_BT_ARGS`), service
 `~/.config/systemd/user/edge-bt.service`, log `~/.local/state/edge-bt/edge-bt.log`,
 desktop `~/.local/share/applications/edge-bt-ui.desktop`. UI auto-detects
 `$XDG_RUNTIME_DIR/edge-bt/control.sock` (override `--socket` or `EDGE_BT_SOCKET`).
-GTK4 dev package (`pkg-config gtk4`) is required for `edge-bt-ui`.
+WebKitGTK 6 dev package (`pkg-config webkitgtk-6.0`) is required for `edge-bt-ui`.
 
 ## Toolchain
 
@@ -108,7 +108,7 @@ UI polls `STATUS`, `PEERS`, and `LOGS 200` every 500 ms; controls:
 `STATUS` exposes own Device ID, Local IP, Control/Audio ports; `PEERS` exposes peer
 IP/ports, role (★ gateway), latency_us median heartbeat RTT. Show unpaired is a
 checkbox default off. Every IPC response ends with `END`.
-Build requires `pkg-config gtk4`; `make build-linux` builds both binaries.
+Build requires `pkg-config webkitgtk-6.0`; `make build-linux` builds both binaries.
 
 ## Virtual audio and paired memory
 

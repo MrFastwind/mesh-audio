@@ -94,6 +94,7 @@ struct EbtPw {
     int rate;
     int channels;
     int bt_active;
+    char bt_name[256];
     Ring mon_ring;
     Ring bt_ring;
     ebt_pw_pcm_cb pcm_cb;
@@ -352,12 +353,12 @@ int ebt_pw_create_graph(void *handle, const char *node_prefix,
                         const char *bt_target, char *err, size_t errlen) {
     EbtPw *pw = (EbtPw *)handle;
     if (!pw) return -1;
-    char in_name[256], in_desc[256], out_name[256], out_desc[256], bt_name[256];
+    char in_name[256], in_desc[256], out_name[256], out_desc[256];
     snprintf(in_name, sizeof(in_name), "%s-in", node_prefix);
     snprintf(in_desc, sizeof(in_desc), "EdgeBT Virtual Input");
     snprintf(out_name, sizeof(out_name), "%s-out", node_prefix);
     snprintf(out_desc, sizeof(out_desc), "EdgeBT Virtual Output");
-    snprintf(bt_name, sizeof(bt_name), "%s-bt", node_prefix);
+    snprintf(pw->bt_name, sizeof(pw->bt_name), "%s-bt", node_prefix);
 
     pw_thread_loop_lock(pw->loop);
     int rc = 0;
@@ -365,7 +366,7 @@ int ebt_pw_create_graph(void *handle, const char *node_prefix,
                     PW_DIRECTION_INPUT, 1, 0, NULL, err, errlen) != 0) rc = -1;
     if (!rc && make_stream(pw, &pw->mon, 1, out_name, out_desc, "Audio/Source",
                            PW_DIRECTION_OUTPUT, 1, 0, NULL, err, errlen) != 0) rc = -1;
-    if (!rc && make_stream(pw, &pw->bt, 2, bt_name, "EdgeBT Playback",
+    if (!rc && make_stream(pw, &pw->bt, 2, pw->bt_name, "EdgeBT Playback",
                            "Stream/Output/Audio", PW_DIRECTION_OUTPUT, 0, 1,
                            bt_target, err, errlen) != 0) rc = -1;
     pw_thread_loop_unlock(pw->loop);
@@ -401,6 +402,32 @@ void ebt_pw_destroy_graph(void *handle) {
     ring_clear(&pw->mon_ring);
     ring_clear(&pw->bt_ring);
     pw->bt_active = 0;
+}
+
+int ebt_pw_set_bt_target(void *handle, const char *target,
+                         char *err, size_t errlen) {
+    EbtPw *pw = (EbtPw *)handle;
+    if (!pw || !pw->loop || !pw->core) {
+        snprintf(err, errlen, "pipewire backend not initialized");
+        return -1;
+    }
+    if (!pw->bt_name[0]) {
+        snprintf(err, errlen, "pipewire playback stream not created");
+        return -1;
+    }
+    pw_thread_loop_lock(pw->loop);
+    int was_active = pw->bt_active;
+    destroy_stream(&pw->bt);
+    int rc = make_stream(pw, &pw->bt, 2, pw->bt_name, "EdgeBT Playback",
+                         "Stream/Output/Audio", PW_DIRECTION_OUTPUT, 0, 1,
+                         target, err, errlen);
+    if (rc == 0) {
+        if (was_active) pw_stream_set_active(pw->bt.stream, true);
+        ring_clear(&pw->bt_ring);
+    }
+    pw_thread_loop_unlock(pw->loop);
+    if (rc == 0) logmsg(pw, 2, "pipewire playback target updated");
+    return rc;
 }
 
 void ebt_pw_set_bt_active(void *handle, int active) {

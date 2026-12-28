@@ -159,6 +159,8 @@ fn pulse_capture_routes_audio_through_gateway_to_sink() {
         [
             "--device-id",
             "2",
+            "--bt-driver",
+            "noop",
             "--control-port",
             &b_ctrl.to_string(),
             "--audio-port",

@@ -1,14 +1,16 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::protocol::{
-    build, parse, parse_payload, AckPayload, AudioPayloadHeader, AudioRoutePayload,
+    build, parse, parse_payload, AckPayload, AudioPayloadHeader, AudioRoutePayload, BtInfoPayload,
     GatewayClaimPayload, GatewayStepdownPayload, Header, HeartbeatPayload, HelloPayload,
-    MemberAdmitPayload, MembershipPayload, MessageType, PairPayload, Payload, BROADCAST_ID,
-    FLAG_ACK_REQ, FLAG_AUDIO_MARKER, FLAG_HELLO_REPLY, MAX_AUDIO_DATA, VERSION,
+    MemberAdmitPayload, MembershipPayload, MessageType, PairPayload, Payload, PlayerCtlPayload,
+    PromotePayload, BROADCAST_ID, FLAG_ACK_REQ, FLAG_AUDIO_MARKER, FLAG_HELLO_REPLY,
+    MAX_AUDIO_DATA, VERSION,
 };
 
 const EWMA_ALPHA: f64 = 0.3;
 const BT_WARN_QUALITY_PCT: u8 = 40;
+pub const BT_LOW_QUALITY_PCT: u8 = 30;
 pub const MAX_GROUP_MEMBERS: usize = 10;
 const PAIR_TIMEOUT_US: u64 = 30_000_000;
 const LOCATION_UNKNOWN_AGE: u32 = 0xFFFF_FFFF;
@@ -133,6 +135,42 @@ impl AudioRoutingMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PlayerCommand {
+    Play = 0,
+    Pause = 1,
+    Next = 2,
+    Previous = 3,
+    Stop = 4,
+    Toggle = 5,
+}
+
+impl PlayerCommand {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Play),
+            1 => Some(Self::Pause),
+            2 => Some(Self::Next),
+            3 => Some(Self::Previous),
+            4 => Some(Self::Stop),
+            5 => Some(Self::Toggle),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Play => "PLAY",
+            Self::Pause => "PAUSE",
+            Self::Next => "NEXT",
+            Self::Previous => "PREVIOUS",
+            Self::Stop => "STOP",
+            Self::Toggle => "TOGGLE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Addr {
     pub family: u8,
     pub port: u16,
@@ -221,6 +259,7 @@ pub trait Host {
         _routing_mode: AudioRoutingMode,
     ) {
     }
+    fn player_command_received(&mut self, _command: PlayerCommand) {}
     fn log(&mut self, _level: LogLevel, _component: &str, _message: &str) {}
 }
 
@@ -248,6 +287,9 @@ struct Peer {
     role: Role,
     epoch: u32,
     bt_link_quality_pct: u8,
+    bt_endpoint: Option<[u8; 6]>,
+    bt_name: String,
+    bt_info_received: bool,
     bt_rssi_dbm: i8,
     loss_pct: u8,
     jitter_ms: u16,
@@ -279,6 +321,9 @@ impl Peer {
             role: Role::None,
             epoch: 0,
             bt_link_quality_pct: 0,
+            bt_endpoint: None,
+            bt_name: String::new(),
+            bt_info_received: false,
             bt_rssi_dbm: 0,
             loss_pct: 0,
             jitter_ms: 0,
@@ -411,6 +456,24 @@ fn update_ewma(current: &mut f64, initialized: &mut bool, raw: f64) {
     }
 }
 
+fn format_bt_mac(ep: &[u8; 6]) -> String {
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        ep[0], ep[1], ep[2], ep[3], ep[4], ep[5]
+    )
+}
+
+fn is_placeholder_bt_endpoint(ep: &[u8; 6]) -> bool {
+    matches!(
+        *ep,
+        [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01] | [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02]
+    )
+}
+
+fn default_bt_name(ep: &[u8; 6]) -> String {
+    format!("BT {}", format_bt_mac(ep))
+}
+
 pub struct Engine<H: Host> {
     host: H,
     config: Config,
@@ -429,6 +492,7 @@ pub struct Engine<H: Host> {
     epoch: u32,
     gateway_id: u32,
     routing_mode: AudioRoutingMode,
+    local_bt_info: Option<([u8; 6], String)>,
     last_switch_us: u64,
     margin_challenger: Option<(u32, u64)>,
     last_now_us: u64,
@@ -467,6 +531,11 @@ impl<H: Host> Engine<H> {
             epoch: 0,
             gateway_id: 0,
             routing_mode: AudioRoutingMode::Auto,
+            local_bt_info: if config.bt_capable && config.bt_endpoint != [0u8; 6] {
+                Some((config.bt_endpoint, default_bt_name(&config.bt_endpoint)))
+            } else {
+                None
+            },
             last_switch_us: 0,
             margin_challenger: None,
             last_now_us: 0,
@@ -691,6 +760,121 @@ impl<H: Host> Engine<H> {
         self.set_audio_routing_mode(mode, now_us)
     }
 
+    pub fn send_player_command(
+        &mut self,
+        command: PlayerCommand,
+        now_us: u64,
+    ) -> Result<(), Status> {
+        if self.role != Role::Gateway || self.gateway_id != self.config.device_id {
+            return Err(Status::State);
+        }
+        self.host.log(
+            LogLevel::Info,
+            "player",
+            &format!("gateway sends player command {}", command.as_str()),
+        );
+        self.host.player_command_received(command);
+        let payload = PlayerCtlPayload {
+            command: command as u8,
+            reserved: 0,
+        }
+        .encode();
+        self.control_sequence = self.control_sequence.wrapping_add(1);
+        let timestamp = (now_us / 1000) as u32;
+        let targets: Vec<(u32, Addr)> = self
+            .peers
+            .values()
+            .filter(|p| self.trusted.contains(&p.id) && p.id != self.config.device_id)
+            .filter_map(|p| p.control_addr().map(|addr| (p.id, addr)))
+            .collect();
+        for (peer_id, addr) in targets {
+            if let Ok(packet) = build(
+                MessageType::PlayerCtl,
+                0,
+                self.config.device_id,
+                peer_id,
+                self.epoch,
+                self.control_sequence,
+                timestamp,
+                &payload,
+            ) {
+                let _ = self.host.send_packet(&addr, &packet);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_bt_device_info(&mut self, endpoint: [u8; 6], name: &str) {
+        if endpoint == [0u8; 6] {
+            self.config.bt_endpoint = endpoint;
+            self.local_bt_info = None;
+            return;
+        }
+        self.config.bt_endpoint = endpoint;
+        let trimmed = name.trim();
+        let name = if trimmed.is_empty() {
+            default_bt_name(&endpoint)
+        } else {
+            let mut out = String::new();
+            for ch in trimmed.chars() {
+                if out.len() + ch.len_utf8() > 63 {
+                    break;
+                }
+                out.push(ch);
+            }
+            out
+        };
+        let changed = self.local_bt_info.as_ref() != Some(&(endpoint, name.clone()));
+        self.local_bt_info = Some((endpoint, name));
+        if changed {
+            self.send_bt_info_all();
+        }
+    }
+
+    pub fn local_bt_info(&self) -> Option<([u8; 6], String)> {
+        self.local_bt_info.clone()
+    }
+
+    pub fn peer_bt_info(&self, device_id: u32) -> Option<([u8; 6], String)> {
+        self.peers.get(&device_id).and_then(|p| {
+            p.bt_endpoint
+                .filter(|ep| *ep != [0u8; 6] && !is_placeholder_bt_endpoint(ep))
+                .map(|ep| (ep, p.bt_name.clone()))
+        })
+    }
+
+    pub fn request_promote(&mut self, device_id: u32, now_us: u64) -> Result<(), Status> {
+        if device_id == self.config.device_id {
+            return self.take_leader(now_us);
+        }
+        if !self.trusted.contains(&device_id) {
+            return Err(Status::Invalid);
+        }
+        let Some(addr) = self.peers.get(&device_id).and_then(Peer::control_addr) else {
+            return Err(Status::Invalid);
+        };
+        let payload = PromotePayload { device_id }.encode();
+        self.control_sequence = self.control_sequence.wrapping_add(1);
+        let timestamp = (now_us / 1000) as u32;
+        let packet = build(
+            MessageType::PromotePeer,
+            0,
+            self.config.device_id,
+            device_id,
+            self.epoch,
+            self.control_sequence,
+            timestamp,
+            &payload,
+        )
+        .map_err(|_| Status::Invalid)?;
+        self.host.log(
+            LogLevel::Info,
+            "election",
+            &format!("requested promotion of device_id={device_id}"),
+        );
+        self.host.send_packet(&addr, &packet)
+    }
+
     pub fn accept_device(&mut self, device_id: u32, now_us: u64) -> Result<(), Status> {
         if device_id == 0 || device_id == self.config.device_id {
             return Err(Status::Invalid);
@@ -875,6 +1059,7 @@ impl<H: Host> Engine<H> {
         );
         self.send_member_admit(device_id, now_us);
         self.send_membership(now_us);
+        self.send_bt_info_all();
         self.next_membership_us = now_us.saturating_add(self.config.heartbeat_ms as u64 * 1000);
         true
     }
@@ -1087,6 +1272,9 @@ impl<H: Host> Engine<H> {
             Payload::PairReject(pair) => self.handle_pair_reject(&header, &pair, src, now_us),
             Payload::PairConfirm(pair) => self.handle_pair_confirm(&header, &pair, src, now_us),
             Payload::AudioRoute(route) => self.handle_audio_route(&header, &route, now_us),
+            Payload::PlayerCtl(ctl) => self.handle_player_ctl(&header, &ctl),
+            Payload::PromotePeer(promote) => self.handle_promote(&header, &promote, now_us),
+            Payload::BtInfo(info) => self.handle_bt_info(&header, &info),
         }
     }
 
@@ -1103,15 +1291,35 @@ impl<H: Host> Engine<H> {
         self.local.bt_connected = connected;
         self.local.bt_link_quality_pct = quality_pct.min(100);
         self.local.bt_rssi_dbm = rssi_dbm;
-        if endpoint != [0u8; 6] {
+        if endpoint != [0u8; 6] && !is_placeholder_bt_endpoint(&endpoint) {
             self.config.bt_endpoint = endpoint;
+            if self.config.bt_capable {
+                let existing_name = self.local_bt_info.as_ref().and_then(|(ep, name)| {
+                    if *ep == endpoint {
+                        Some(name.clone())
+                    } else {
+                        None
+                    }
+                });
+                let name = existing_name.unwrap_or_else(|| default_bt_name(&endpoint));
+                let changed = self.local_bt_info.as_ref() != Some(&(endpoint, name.clone()));
+                self.local_bt_info = Some((endpoint, name));
+                if changed {
+                    self.send_bt_info_all();
+                }
+            }
         }
-        self.host.log(
+        let log_level = if connected != was_connected {
             if connected {
                 LogLevel::Info
             } else {
                 LogLevel::Warn
-            },
+            }
+        } else {
+            LogLevel::Debug
+        };
+        self.host.log(
+            log_level,
             "bt",
             &format!(
                 "link connected={} quality={} rssi={} endpoint={:02x?}",
@@ -1296,9 +1504,13 @@ impl<H: Host> Engine<H> {
         peer.audio_port = hello.audio_port;
         peer.name = hello.name.clone();
         peer.last_seen_us = now_us;
+        let needs_bt_info = self.trusted.contains(&header.sender_id) && !peer.bt_info_received;
         let reply_dst = peer.control_addr();
         let reply_dst = reply_dst.unwrap_or(*src);
         let need_reply = (header.flags & FLAG_HELLO_REPLY) == 0;
+        if needs_bt_info {
+            self.send_bt_info_to(header.sender_id);
+        }
         self.next_heartbeat_us = self.next_heartbeat_us.min(now_us);
         self.host.log(
             LogLevel::Info,
@@ -1379,6 +1591,15 @@ impl<H: Host> Engine<H> {
             (peer.role, peer.epoch)
         };
 
+        if self.trusted.contains(&header.sender_id)
+            && self
+                .peers
+                .get(&header.sender_id)
+                .map(|p| !p.bt_info_received)
+                .unwrap_or(false)
+        {
+            self.send_bt_info_to(header.sender_id);
+        }
         if (header.flags & FLAG_ACK_REQ) != 0 {
             self.send_ack(
                 header.msg_type as u8,
@@ -1430,8 +1651,8 @@ impl<H: Host> Engine<H> {
         peer.family = src.family;
         peer.ip = src.addr;
         peer.last_seen_us = now_us;
-        if claim.bt_endpoint != [0u8; 6] {
-            // Remember the endpoint the gateway is serving in the peer's beat.
+        if claim.bt_endpoint != [0u8; 6] && !is_placeholder_bt_endpoint(&claim.bt_endpoint) {
+            peer.bt_endpoint = Some(claim.bt_endpoint);
         }
         if !self.trusted.contains(&header.sender_id) {
             self.host.log(
@@ -2055,6 +2276,173 @@ impl<H: Host> Engine<H> {
         Ok(())
     }
 
+    fn handle_player_ctl(&mut self, header: &Header, ctl: &PlayerCtlPayload) -> Result<(), Status> {
+        if !self.trusted.contains(&header.sender_id) {
+            self.host.log(
+                LogLevel::Warn,
+                "player",
+                &format!(
+                    "ignoring player command from untrusted sender={}",
+                    header.sender_id
+                ),
+            );
+            return Ok(());
+        }
+        if self.gateway_id != header.sender_id {
+            self.host.log(
+                LogLevel::Debug,
+                "player",
+                &format!(
+                    "ignoring player command from non-gateway sender={}",
+                    header.sender_id
+                ),
+            );
+            return Ok(());
+        }
+        let Some(command) = PlayerCommand::from_u8(ctl.command) else {
+            return Ok(());
+        };
+        self.host.log(
+            LogLevel::Info,
+            "player",
+            &format!(
+                "received player command {} from gateway={}",
+                command.as_str(),
+                header.sender_id
+            ),
+        );
+        self.host.player_command_received(command);
+        Ok(())
+    }
+
+    fn handle_promote(
+        &mut self,
+        header: &Header,
+        promote: &PromotePayload,
+        now_us: u64,
+    ) -> Result<(), Status> {
+        if !self.trusted.contains(&header.sender_id) {
+            self.host.log(
+                LogLevel::Warn,
+                "election",
+                &format!(
+                    "ignoring promote from untrusted sender={}",
+                    header.sender_id
+                ),
+            );
+            return Ok(());
+        }
+        if promote.device_id != self.config.device_id {
+            return Ok(());
+        }
+        self.host.log(
+            LogLevel::Info,
+            "election",
+            &format!("promotion requested by device_id={}", header.sender_id),
+        );
+        let _ = self.take_leader(now_us);
+        Ok(())
+    }
+
+    fn send_bt_info_to(&mut self, peer_id: u32) {
+        let Some((endpoint, name)) = self.local_bt_info.clone() else {
+            return;
+        };
+        let Some(addr) = self.peers.get(&peer_id).and_then(Peer::control_addr) else {
+            return;
+        };
+        let Ok(payload) = (BtInfoPayload { endpoint, name }).encode() else {
+            return;
+        };
+        self.control_sequence = self.control_sequence.wrapping_add(1);
+        let timestamp = (self.last_now_us / 1000) as u32;
+        if let Ok(packet) = build(
+            MessageType::BtInfo,
+            0,
+            self.config.device_id,
+            peer_id,
+            self.epoch,
+            self.control_sequence,
+            timestamp,
+            &payload,
+        ) {
+            let _ = self.host.send_packet(&addr, &packet);
+        }
+    }
+
+    fn send_bt_info_all(&mut self) {
+        let Some((endpoint, name)) = self.local_bt_info.clone() else {
+            return;
+        };
+        let Ok(payload) = (BtInfoPayload { endpoint, name }).encode() else {
+            return;
+        };
+        self.control_sequence = self.control_sequence.wrapping_add(1);
+        let timestamp = (self.last_now_us / 1000) as u32;
+        let targets: Vec<(u32, Addr)> = self
+            .peers
+            .values()
+            .filter(|p| self.trusted.contains(&p.id) && p.id != self.config.device_id)
+            .filter_map(|p| p.control_addr().map(|addr| (p.id, addr)))
+            .collect();
+        for (peer_id, addr) in targets {
+            if let Ok(packet) = build(
+                MessageType::BtInfo,
+                0,
+                self.config.device_id,
+                peer_id,
+                self.epoch,
+                self.control_sequence,
+                timestamp,
+                &payload,
+            ) {
+                let _ = self.host.send_packet(&addr, &packet);
+            }
+        }
+    }
+
+    fn handle_bt_info(&mut self, header: &Header, info: &BtInfoPayload) -> Result<(), Status> {
+        if !self.trusted.contains(&header.sender_id) {
+            return Ok(());
+        }
+        if info.endpoint == [0u8; 6] && info.name.is_empty() {
+            return Ok(());
+        }
+        if is_placeholder_bt_endpoint(&info.endpoint) {
+            return Ok(());
+        }
+        let mut changed = false;
+        if let Some(peer) = self.peers.get_mut(&header.sender_id) {
+            let ep = if info.endpoint == [0u8; 6] {
+                None
+            } else {
+                Some(info.endpoint)
+            };
+            if ep.is_some() && peer.bt_endpoint != ep {
+                peer.bt_endpoint = ep;
+                changed = true;
+            }
+            if !info.name.is_empty() && peer.bt_name != info.name {
+                peer.bt_name = info.name.clone();
+                changed = true;
+            }
+            peer.bt_info_received = true;
+        }
+        if changed {
+            self.host.log(
+                LogLevel::Info,
+                "bt",
+                &format!(
+                    "shared bt device from={} endpoint={} name={}",
+                    header.sender_id,
+                    format_bt_mac(&info.endpoint),
+                    info.name
+                ),
+            );
+        }
+        Ok(())
+    }
+
     fn flush_audio(&mut self) {
         self.audio_sources.clear();
         self.audio_last_seq.clear();
@@ -2433,8 +2821,21 @@ impl<H: Host> Engine<H> {
             self.margin_challenger = None;
             return;
         }
+        let incumbent_quality = if incumbent_id == self.config.device_id {
+            self.local.bt_link_quality_pct
+        } else {
+            self.peers
+                .get(&incumbent_id)
+                .map(|p| p.bt_link_quality_pct)
+                .unwrap_or(0)
+        };
+        let low_quality = incumbent_quality < BT_LOW_QUALITY_PCT;
         let margin = self.config.switch_margin_pct as f64 / 100.0;
-        let qualifies = best_score >= incumbent_score * (1.0 + margin) || incumbent_score <= 0.0;
+        let qualifies = if low_quality {
+            best_score > incumbent_score + 1e-9
+        } else {
+            best_score >= incumbent_score * (1.0 + margin) || incumbent_score <= 0.0
+        };
         if !qualifies {
             self.margin_challenger = None;
             return;
@@ -2449,7 +2850,7 @@ impl<H: Host> Engine<H> {
             }
         };
         if now_us.saturating_sub(since) >= dwell_us
-            && now_us.saturating_sub(self.last_switch_us) >= cooldown_us
+            && (low_quality || now_us.saturating_sub(self.last_switch_us) >= cooldown_us)
         {
             self.claim_gateway(0, now_us);
         }
@@ -2462,6 +2863,55 @@ impl<H: Host> Engine<H> {
         let mut new_epoch = self.epoch.wrapping_add(1);
         if new_epoch == 0 {
             new_epoch = 1;
+        }
+        let previous_gateway = self.gateway_id;
+        let shared = if previous_gateway != 0 && previous_gateway != self.config.device_id {
+            self.peers.get(&previous_gateway).and_then(|p| {
+                p.bt_endpoint
+                    .filter(|ep| *ep != [0u8; 6] && !is_placeholder_bt_endpoint(ep))
+                    .map(|ep| (ep, p.bt_name.clone()))
+            })
+        } else {
+            None
+        };
+        let selected_endpoint = if self.config.bt_capable {
+            shared
+                .as_ref()
+                .map(|(ep, _)| *ep)
+                .or_else(|| {
+                    if self.config.bt_endpoint != [0u8; 6] {
+                        Some(self.config.bt_endpoint)
+                    } else {
+                        self.local_bt_info.as_ref().map(|(ep, _)| *ep)
+                    }
+                })
+                .unwrap_or([0u8; 6])
+        } else {
+            [0u8; 6]
+        };
+        if selected_endpoint != [0u8; 6] {
+            self.config.bt_endpoint = selected_endpoint;
+            if self.config.bt_capable {
+                let name = shared
+                    .and_then(|(ep, name)| {
+                        if ep == selected_endpoint && !name.is_empty() {
+                            Some(name)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        self.local_bt_info.as_ref().and_then(|(ep, name)| {
+                            if *ep == selected_endpoint {
+                                Some(name.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| default_bt_name(&selected_endpoint));
+                self.local_bt_info = Some((selected_endpoint, name));
+            }
         }
         self.flush_audio();
         self.epoch = new_epoch;
@@ -2507,7 +2957,7 @@ impl<H: Host> Engine<H> {
                 next_retry_us: now_us.saturating_add(self.config.heartbeat_ms as u64 * 1000),
             });
         }
-        if self.config.bt_capable {
+        if self.config.bt_capable && self.config.bt_endpoint != [0u8; 6] {
             let _ = self.host.bt_connect(self.config.bt_endpoint);
         }
         let new_state = self.local_gateway_state();

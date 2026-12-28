@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Audio Routing & Peer Network Control Panel</title>
+<style>
+  :root {
+    --canvas:#0b0e14; --panel:#121721; --surface:#1a2230; --border:#263042;
+    --text:#e2e8f0; --muted:#94a3b8; --dim:#64748b;
+    --teal:#14b8a6; --emerald:#10b981; --amber:#f59e0b; --rose:#f43f5e;
+  }
+  * { box-sizing:border-box; }
+  html { color-scheme:dark; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--canvas); color:var(--text); font-family:Inter,Segoe UI,Roboto,sans-serif; font-size:13px; overflow:hidden; }
+  button,input,select { font-family:inherit; }
+  #app { height:100%; display:flex; flex-direction:column; gap:12px; padding:12px; min-height:0; }
+  .topbar { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:12px 16px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; flex-shrink:0; }
+  .top-left { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; border-radius:11px; padding:10px 16px; font-size:13px; font-weight:600; border:1px solid transparent; cursor:pointer; transition:.15s; }
+  .btn:active { transform:scale(.97); }
+  .btn-start { background:#059669; color:white; min-width:136px; }
+  .btn-start:hover { background:#10b981; }
+  .btn-start.stopping { background:#e11d48; }
+  .btn-start.stopping:hover { background:#f43f5e; }
+  .btn-promote { background:var(--surface); color:#f1f5f9; border-color:var(--border); }
+  .btn-promote:hover { background:#334155; }
+  .btn-promote:disabled { opacity:.4; cursor:not-allowed; }
+  .brand { display:flex; align-items:center; gap:8px; margin-left:8px; padding-left:14px; border-left:1px solid var(--border); color:#cbd5e1; font-weight:600; }
+  .brand-dot { width:9px; height:9px; border-radius:50%; background:#2dd4bf; }
+  .routing-wrap { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .eyebrow { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+  .segmented { display:grid; grid-template-columns:repeat(3,1fr); background:var(--canvas); border:1px solid var(--border); border-radius:11px; padding:4px; gap:2px; }
+  .segmented button { border:0; background:transparent; color:var(--muted); padding:8px 14px; border-radius:8px; font-size:11px; font-weight:700; letter-spacing:.04em; cursor:pointer; }
+  .segmented button:hover { color:#e2e8f0; }
+  .segmented button.active[data-mode="AUTO"] { background:#0d9488; color:white; }
+  .segmented button.active[data-mode="MANUAL"] { background:#f59e0b; color:#0b0e14; }
+  .segmented button.active[data-mode="OFF"] { background:#475569; color:white; }
+  main { flex:1; min-height:0; display:grid; grid-template-columns:320px 1fr; gap:12px; overflow:hidden; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:16px; display:flex; flex-direction:column; overflow:hidden; min-height:0; }
+  .panel-head { padding:12px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; flex-shrink:0; }
+  .panel-title { display:flex; align-items:center; gap:8px; font-weight:600; }
+  .count-badge { background:var(--surface); border:1px solid var(--border); border-radius:999px; padding:1px 8px; font-size:11px; font-family:ui-monospace,monospace; color:#cbd5e1; }
+  .route-badge { font-size:11px; font-weight:600; color:#2dd4bf; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .route-badge.manual { color:#fbbf24; }
+  .route-badge.off { color:var(--muted); }
+  .pair-form { padding:10px 12px; border-bottom:1px solid var(--border); display:flex; gap:8px; background:rgba(26,34,48,.45); flex-shrink:0; }
+  .pair-form input { flex:1; min-width:0; background:var(--canvas); border:1px solid var(--border); border-radius:10px; padding:9px 10px; color:var(--text); font-size:12px; outline:none; }
+  .pair-form input:focus { border-color:#0d9488; }
+  .pair-form button { border:0; border-radius:10px; padding:0 14px; background:#0d9488; color:white; font-weight:600; font-size:12px; cursor:pointer; }
+  .pair-form button:hover { background:#14b8a6; }
+  .peer-list { flex:1; overflow:auto; padding:10px; display:flex; flex-direction:column; gap:8px; }
+  .peer-card { border:1px solid var(--border); background:rgba(26,34,48,.6); border-radius:12px; padding:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; }
+  .peer-card:active { background:rgba(26,34,48,.95); }
+  .peer-card.gateway { background:rgba(245,158,11,.1); border-color:rgba(245,158,11,.4); }
+  .peer-main { display:flex; align-items:center; gap:9px; min-width:0; }
+  .peer-dot { width:9px; height:9px; border-radius:50%; flex-shrink:0; background:#475569; }
+  .peer-dot.online { background:#2dd4bf; }
+  .peer-dot.gateway { background:#fbbf24; }
+  .peer-name-row { display:flex; align-items:center; gap:6px; min-width:0; }
+  .peer-name { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .peer-meta { font-size:11px; color:var(--muted); font-family:ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tag { border-radius:4px; padding:1px 5px; font-size:10px; font-weight:600; border:1px solid var(--border); background:var(--canvas); color:var(--muted); white-space:nowrap; }
+  .tag.gateway { color:#fcd34d; border-color:rgba(245,158,11,.35); background:rgba(245,158,11,.15); text-transform:uppercase; letter-spacing:.04em; }
+  .peer-actions { display:flex; gap:4px; flex-shrink:0; }
+  .icon-btn { width:28px; height:28px; border-radius:8px; border:1px solid var(--border); background:var(--canvas); color:var(--muted); cursor:pointer; display:grid; place-items:center; padding:0; }
+  .icon-btn:hover { color:#fbbf24; background:rgba(245,158,11,.16); }
+  .icon-btn.remove:hover { color:#fb7185; background:rgba(244,63,94,.15); }
+  .panel-head-actions { display:flex; align-items:center; gap:6px; min-width:0; }
+  .mini-btn { background:var(--surface); border:1px solid var(--border); color:#cbd5e1; border-radius:8px; padding:5px 8px; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .mini-btn:hover { color:white; border-color:#0d9488; }
+  .modal { position:fixed; inset:0; background:rgba(2,6,12,.72); z-index:80; display:flex; align-items:center; justify-content:center; padding:16px; }
+  .modal.hidden { display:none; }
+  .modal-card { width:min(440px,100%); max-height:85vh; overflow:auto; background:var(--panel); border:1px solid var(--border); border-radius:16px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+  .modal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; border-bottom:1px solid var(--border); }
+  .modal-head h3 { margin:0; font-size:14px; }
+  .modal-body { padding:12px 14px; display:grid; grid-template-columns:auto 1fr; gap:7px 12px; font-size:12px; }
+  .modal-body .k { color:var(--muted); }
+  .modal-body .v { color:var(--text); word-break:break-word; font-family:ui-monospace,monospace; }
+  .modal-actions { padding:10px 14px 14px; display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; border-top:1px solid var(--border); }
+  .action-btn { border-radius:9px; padding:8px 12px; font-size:12px; font-weight:600; border:1px solid var(--border); background:var(--surface); color:var(--text); cursor:pointer; }
+  .action-btn.primary { background:#0d9488; border-color:#0d9488; color:white; }
+  .action-btn.warn { color:#fbbf24; border-color:rgba(245,158,11,.4); }
+  .action-btn.danger { color:#fb7185; border-color:rgba(244,63,94,.4); }
+  .tabs-panel .tab-bar { padding:10px 12px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-shrink:0; background:rgba(26,34,48,.35); }
+  .tabs { display:inline-flex; background:var(--canvas); border:1px solid var(--border); border-radius:11px; padding:4px; gap:2px; }
+  .tab { border:0; background:transparent; color:var(--muted); border-radius:8px; padding:7px 14px; font-size:12px; font-weight:600; cursor:pointer; }
+  .tab:hover { color:#e2e8f0; }
+  .tab.active { background:var(--surface); color:white; box-shadow:0 1px 3px rgba(0,0,0,.4); }
+  .tab-actions { display:flex; align-items:center; gap:8px; }
+  .tab-actions.hidden { display:none; }
+  .tab-actions select { -webkit-appearance:none; appearance:none; background-color:var(--canvas); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 8px center; background-size:10px 6px; border:1px solid var(--border); color:#cbd5e1; border-radius:8px; padding:6px 26px 6px 9px; font-size:11px; line-height:1.2; outline:none; cursor:pointer; }
+  .tab-actions select:focus { border-color:#0d9488; }
+  .tab-actions select option { background:#121721; color:#e2e8f0; }
+  .tab-actions button { background:var(--surface); border:1px solid var(--border); color:#cbd5e1; border-radius:8px; padding:6px 9px; font-size:11px; cursor:pointer; }
+  .legend { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:11px; }
+  .legend.hidden { display:none; }
+  .legend span { display:flex; align-items:center; gap:5px; }
+  .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+  .dot.gw { background:#fbbf24; } .dot.on { background:#2dd4bf; } .dot.off { background:#64748b; }
+  .tab-content { flex:1; min-height:0; position:relative; background:rgba(11,14,20,.6); }
+  .view { position:absolute; inset:0; }
+  .view.hidden { display:none; }
+  #network-svg { width:100%; height:100%; }
+  .graph-hint { position:absolute; left:12px; bottom:12px; background:rgba(18,23,33,.85); border:1px solid var(--border); border-radius:8px; padding:4px 9px; font-size:11px; color:var(--muted); pointer-events:none; }
+  .view-log { display:flex; flex-direction:column; }
+  .log-output { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,SFMono-Regular,monospace; font-size:11px; line-height:1.55; display:flex; flex-direction:column; gap:5px; }
+  .log-line { display:flex; gap:10px; border-bottom:1px solid rgba(38,48,66,.45); padding-bottom:5px; }
+  .log-time { color:var(--dim); white-space:nowrap; }
+  .log-level { font-weight:600; width:62px; flex-shrink:0; }
+  .log-msg { color:#e2e8f0; word-break:break-word; }
+  .statusbar { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:10px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-shrink:0; font-size:12px; flex-wrap:wrap; }
+  .status-left { display:flex; align-items:center; gap:12px; min-width:0; }
+  .status-text { color:#cbd5e1; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:560px; }
+  .status-gateway { color:var(--muted); white-space:nowrap; }
+  .status-gateway strong { color:#fbbf24; }
+  .status-right { display:flex; align-items:center; gap:8px; }
+  .indicator { width:9px; height:9px; border-radius:50%; background:#64748b; }
+  .indicator.online { background:#34d399; animation:pulse 2s infinite; }
+  .indicator.off { background:#f59e0b; }
+  .indicator-label { font-weight:600; color:#cbd5e1; }
+  .mode-pill { font-family:ui-monospace,monospace; font-size:11px; padding:2px 7px; border-radius:6px; border:1px solid rgba(20,184,166,.3); background:rgba(20,184,166,.14); color:#2dd4bf; }
+  .mode-pill.manual { color:#fbbf24; border-color:rgba(245,158,11,.3); background:rgba(245,158,11,.14); }
+  .mode-pill.off { color:var(--muted); border-color:var(--border); background:rgba(100,116,139,.14); }
+  #toast-container { position:fixed; top:16px; right:16px; z-index:99; display:flex; flex-direction:column; gap:8px; pointer-events:none; }
+  .toast { border:1px solid var(--border); background:rgba(18,23,33,.95); border-radius:10px; padding:9px 13px; font-size:12px; font-weight:500; box-shadow:0 8px 24px rgba(0,0,0,.35); transition:.2s; }
+  .toast.success { border-color:rgba(16,185,129,.45); color:#a7f3d0; }
+  .toast.warn { border-color:rgba(245,158,11,.45); color:#fde68a; }
+  @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.45;transform:scale(.92)} }
+  @keyframes dash { to { stroke-dashoffset:-24; } }
+  .flow { stroke-dasharray:6 6; animation:dash 1s linear infinite; }
+  @media (max-width:850px) {
+    main { grid-template-columns:1fr; grid-auto-rows:auto; overflow-y:auto; }
+    .panel.peers-panel { min-height:190px; max-height:45vh; }
+    .tabs-panel { min-height:360px; }
+    .brand { display:none; }
+    .peer-meta { font-size:10px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="top-left">
+      <button id="btn-start" class="btn btn-start" type="button"><span id="start-icon">▶</span><span id="label-start">Start</span></button>
+      <button id="btn-promote" class="btn btn-promote" type="button" title="Push a promotion request to become the active audio gateway"><span style="color:#fbbf24">⇧</span><span>Promote</span></button>
+      <div class="brand"><span class="brand-dot"></span><span>MeshAudio Control</span></div>
+    </div>
+    <div class="routing-wrap">
+      <span class="eyebrow">Audio Routing</span>
+      <div class="segmented" id="routing-group">
+        <button type="button" data-mode="AUTO" title="AUTO: choose gateway dynamically" class="active">AUTO</button>
+        <button type="button" data-mode="MANUAL" title="MANUAL: change device when a device pushes a promotion">MANUAL</button>
+        <button type="button" data-mode="OFF" title="OFF: disconnected from the audio routing">OFF</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel peers-panel">
+      <div class="panel-head">
+        <div class="panel-title"><h2 style="margin:0;font-size:13px">Peers</h2><span id="peer-count" class="count-badge">0</span></div>
+        <div class="panel-head-actions">
+          <button id="btn-discover" class="mini-btn" type="button" title="Discover peers on local network">Discover</button>
+          <span id="routing-desc-badge" class="route-badge">Dynamic gateway</span>
+        </div>
+      </div>
+      <form id="pair-form" class="pair-form">
+        <input id="pair-input" type="text" placeholder="Peer ID (e.g. 12345)" autocomplete="off"/>
+        <button type="submit">Pair</button>
+      </form>
+      <div id="peer-list" class="peer-list"></div>
+    </section>
+
+    <section class="panel tabs-panel">
+      <div class="tab-bar">
+        <div class="tabs">
+          <button id="tab-graph" type="button" class="tab active">Graph</button>
+          <button id="tab-log" type="button" class="tab">Log</button>
+        </div>
+        <div id="log-controls" class="tab-actions hidden">
+          <select id="log-filter" aria-label="Filter logs">
+            <option value="ALL">All levels</option>
+            <option value="INFO">INFO</option>
+            <option value="ROUTING">ROUTING</option>
+            <option value="WARN">WARN</option>
+          </select>
+          <button id="btn-clear-log" type="button">Clear</button>
+        </div>
+        <div id="graph-legend" class="legend">
+          <span><i class="dot gw"></i>Gateway</span>
+          <span><i class="dot on"></i>Online Peer</span>
+          <span><i class="dot off"></i>Standby</span>
+        </div>
+      </div>
+      <div class="tab-content">
+        <div id="view-graph" class="view">
+          <svg id="network-svg" viewBox="0 0 800 460" preserveAspectRatio="xMidYMid meet">
+            <defs>
+              <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+                <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1b2333" stroke-width="1"/>
+              </pattern>
+            </defs>
+            <rect width="100%" height="100%" fill="url(#grid)"/>
+            <g id="svg-edges"></g>
+            <g id="svg-nodes"></g>
+          </svg>
+          <div class="graph-hint">Click any online peer node to promote as gateway</div>
+        </div>
+        <div id="view-log" class="view view-log hidden">
+          <div id="log-output" class="log-output"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <div class="status-left">
+      <span id="status-text" class="status-text">System ready. Press Start to begin audio routing.</span>
+      <span class="status-gateway">Gateway: <strong id="status-gateway">None</strong></span>
+    </div>
+    <div class="status-right">
+      <span id="indicator-dot" class="indicator"></span>
+      <span id="indicator-label" class="indicator-label">Stopped</span>
+      <span id="indicator-mode" class="mode-pill">AUTO</span>
+    </div>
+  </footer>
+</div>
+<div id="peer-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="peer-dialog-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="peer-dialog-title">Peer</h3>
+      <button id="peer-dialog-close" class="icon-btn" type="button" title="Close">✕</button>
+    </div>
+    <div id="peer-dialog-body" class="modal-body"></div>
+    <div id="peer-dialog-actions" class="modal-actions"></div>
+  </div>
+</div>
+<div id="toast-container"></div>
+
+<script>
+const S = {
+  connected:false, status:{}, peers:[], logs:[], tab:'GRAPH',
+  pending:false, localLoaded:false, dialogPeerId:null
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function send(msg) {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.edgebt) {
+    window.webkit.messageHandlers.edgebt.postMessage(msg);
+  } else if (window.EdgeBridge && window.EdgeBridge.postMessage) {
+    window.EdgeBridge.postMessage(msg);
+  }
+}
+function refresh() { if (!S.pending) { S.pending = true; send('refresh'); } }
+function toast(msg, type='info') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  $('toast-container').appendChild(el);
+  setTimeout(() => { el.style.opacity='0'; setTimeout(()=>el.remove(),220); }, 2600);
+}
+function parseStatus(raw) {
+  const out = {};
+  for (const line of (raw||'').split('\n')) {
+    const i = line.indexOf(' ');
+    if (i > 0) out[line.substring(0,i)] = line.substring(i+1).trim();
+  }
+  return out;
+}
+function parsePeers(raw) {
+  const out = [];
+  for (const line of (raw||'').split('\n')) {
+    if (!line.startsWith('PEER ')) continue;
+    const firstSpace = line.indexOf(' ', 5);
+    const id = parseInt(line.substring(5, firstSpace < 0 ? line.length : firstSpace), 10);
+    if (!id) continue;
+    const p = { id, name:'', trusted:false, join:false, pairingOut:false,
+                btCapable:false, quality:0, role:'NONE', state:'DOWN', ip:'?',
+                controlPort:0, audioPort:0, latencyUs:0xFFFFFFFF, online:false };
+    const rest = line.substring(firstSpace < 0 ? line.length : firstSpace + 1);
+    const nameIdx = rest.indexOf('name=');
+    const kv = nameIdx >= 0 ? rest.substring(0, nameIdx) : rest;
+    for (const part of kv.split(' ')) {
+      const j = part.indexOf('=');
+      if (j <= 0) continue;
+      const k = part.substring(0,j), v = part.substring(j+1);
+      if (k === 'trusted') p.trusted = v === '1';
+      else if (k === 'join') p.join = v === '1';
+      else if (k === 'pairing_out') p.pairingOut = v === '1';
+      else if (k === 'bt') p.btCapable = v === '1';
+      else if (k === 'quality') p.quality = parseInt(v,10) || 0;
+      else if (k === 'role') p.role = v;
+      else if (k === 'state') p.state = v;
+      else if (k === 'ip') p.ip = v;
+      else if (k === 'control') p.controlPort = parseInt(v,10) || 0;
+      else if (k === 'audio') p.audioPort = parseInt(v,10) || 0;
+      else if (k === 'latency_us') p.latencyUs = parseInt(v,10);
+    }
+    if (nameIdx >= 0) p.name = rest.substring(nameIdx + 5);
+    p.online = !['DOWN','FAILED','DRAINING'].includes(p.state);
+    out.push(p);
+  }
+  return out;
+}
+function parseLogs(raw) {
+  const out = [];
+  for (const line of (raw||'').split('\n')) {
+    if (!line.startsWith('LOG ')) continue;
+    const s = line.substring(4);
+    const tm = s.match(/^(\S+)/);
+    const time = tm ? tm[1].substring(11,19) : '';
+    let level = 'INFO';
+    if (s.includes(' ERROR ')) level = 'ERROR';
+    else if (s.includes(' WARN ')) level = 'WARN';
+    else if (s.includes(' DEBUG ') || s.includes(' TRACE ')) level = 'DEBUG';
+    else if (/routing|player|election|gateway|promote/i.test(s)) level = 'ROUTING';
+    const msg = s.replace(/^\S+\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+/, '');
+    out.push({time, level, message: msg});
+  }
+  return out;
+}
+function nodeList() {
+  const st = S.status, nodes = [];
+  if (!S.connected) return nodes;
+  const localId = parseInt(st.DEVICE_ID || '0', 10);
+  const gwId = parseInt(st.GATEWAY || '0', 10);
+  const localGateway = st.ROLE === 'GATEWAY' && gwId === localId;
+  nodes.push({ id:localId, name:st.HOSTNAME || ('Local #'+localId), ip:st.LOCAL_IP||'0.0.0.0',
+    role:'Local', state:st.STATE||'DOWN', online:st.STATE && !['DOWN','FAILED','DRAINING'].includes(st.STATE),
+    isGateway:localGateway, local:true, trusted:true, controlPort:parseInt(st.CONTROL_PORT||'0',10),
+    audioPort:parseInt(st.AUDIO_PORT||'0',10), latencyUs:0, btCapable:st.BT_CAPABLE==='1',
+    quality:parseInt(st.BT_QUALITY||'0',10) });
+  for (const p of S.peers) {
+    nodes.push({ id:p.id, name:p.name || ('Peer #'+p.id), ip:p.ip, role:p.role === 'GATEWAY' ? 'Gateway' : 'Output',
+      state:p.state, online:p.online, isGateway:p.id === gwId, local:false, trusted:p.trusted,
+      tag:!p.trusted ? 'Unpaired' : (p.join ? 'Pair request' : (p.pairingOut ? 'Pairing' : 'Output')),
+      controlPort:p.controlPort, audioPort:p.audioPort, latencyUs:p.latencyUs, peer:p });
+  }
+  return nodes;
+}
+function render() {
+  const st = S.status, connected = S.connected;
+  const state = st.STATE || 'DOWN';
+  const role = st.ROLE || 'NONE';
+  const mode = connected ? (st.AUDIO_MODE || (st.AUDIO_ROUTING === '0' ? 'OFF' : 'AUTO')) : 'AUTO';
+  const running = connected && !['DOWN','FAILED'].includes(state);
+  const gatewayId = parseInt(st.GATEWAY || '0', 10);
+  const nodes = nodeList();
+  const gateway = nodes.find(n => n.isGateway);
+
+  // Top bar
+  $('btn-start').classList.toggle('stopping', running);
+  $('label-start').textContent = running ? 'Stop' : 'Start';
+  $('start-icon').textContent = running ? '■' : '▶';
+  $('btn-promote').disabled = !connected || mode === 'OFF';
+  const routingGroup = $('routing-group');
+  routingGroup.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  const modeMeta = { AUTO:['Dynamic gateway',''], MANUAL:['Switch on promotion','manual'], OFF:['Routing disconnected','off'] };
+  $('routing-desc-badge').textContent = modeMeta[mode][0];
+  $('routing-desc-badge').className = 'route-badge ' + modeMeta[mode][1];
+
+  // Peers
+  $('peer-count').textContent = nodes.length;
+  const list = $('peer-list'); list.innerHTML = '';
+  if (!connected) {
+    list.innerHTML = '<div style="color:#64748b;padding:16px;text-align:center">Daemon disconnected</div>';
+  } else {
+    for (const n of nodes) {
+      const card = document.createElement('div');
+      card.className = 'peer-card' + (n.isGateway ? ' gateway' : '');
+      const dotCls = n.isGateway ? 'gateway' : (n.online ? 'online' : '');
+      const latency = (!n.latencyUs || n.latencyUs === 0) ? '0ms' :
+        (n.latencyUs === 0xFFFFFFFF || n.latencyUs >= 0xFFFFFF00 ? '--' : (n.latencyUs/1000).toFixed(1)+'ms');
+      const tagText = n.isGateway ? 'Gateway' : (n.tag || (n.trusted ? 'Output' : 'Unpaired'));
+      let actions = '';
+      if (!n.isGateway && n.online) {
+        actions += `<button class="icon-btn" data-action="promote" data-id="${n.id}" title="Promote to gateway">⇧</button>`;
+      }
+      if (!n.local) {
+        actions += `<button class="icon-btn remove" data-action="remove" data-id="${n.id}" title="Unpair / remove">✕</button>`;
+      }
+      card.innerHTML = `<div class="peer-main"><span class="peer-dot ${dotCls}"></span><div style="min-width:0">
+        <div class="peer-name-row"><span class="peer-name">${esc(n.name)}</span>
+        <span class="tag ${n.isGateway?'gateway':''}">${esc(tagText)}</span></div>
+        <div class="peer-meta">${esc(n.ip)} • ${esc(latency)}</div></div></div>
+        <div class="peer-actions">${actions}</div>`;
+      card.addEventListener('click', () => openPeerDialog(n.id));
+      list.appendChild(card);
+    }
+    list.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = parseInt(b.dataset.id, 10);
+      if (b.dataset.action === 'promote') {
+        send(id === parseInt(st.DEVICE_ID||'0',10) ? 'TAKE_LEADER' : ('PROMOTE ' + id));
+      } else {
+        const p = S.peers.find(x => x.id === id);
+        send(p && p.trusted ? ('UNPAIR ' + id) : ('REJECT ' + id));
+      }
+    }));
+  }
+  renderPeerDialog(nodes, gateway);
+
+  // Tabs
+  const isGraph = S.tab === 'GRAPH';
+  $('view-graph').classList.toggle('hidden', !isGraph);
+  $('view-log').classList.toggle('hidden', isGraph);
+  $('graph-legend').classList.toggle('hidden', !isGraph);
+  $('log-controls').classList.toggle('hidden', isGraph);
+  $('tab-graph').classList.toggle('active', isGraph);
+  $('tab-log').classList.toggle('active', !isGraph);
+  renderGraph(nodes, gateway, mode, running);
+  renderLogs();
+
+  // Status bar
+  $('status-gateway').textContent = gateway ? gateway.name : 'None';
+  const dot = $('indicator-dot'), label = $('indicator-label'), modeEl = $('indicator-mode');
+  if (!connected) {
+    dot.className = 'indicator'; label.textContent = 'Offline';
+    $('status-text').textContent = 'Daemon disconnected';
+  } else if (!running) {
+    dot.className = 'indicator'; label.textContent = 'Stopped';
+    $('status-text').textContent = 'Service stopped. Press Start to begin audio routing.';
+  } else if (mode === 'OFF') {
+    dot.className = 'indicator off'; label.textContent = 'Disconnected';
+    $('status-text').textContent = 'Running, but audio routing is currently OFF.';
+  } else {
+    dot.className = 'indicator online'; label.textContent = 'Online';
+    $('status-text').textContent = 'Streaming active via ' + (gateway ? gateway.name : 'unknown') + ' (' + mode + ' mode).';
+  }
+  modeEl.textContent = mode;
+  modeEl.className = 'mode-pill ' + (mode === 'MANUAL' ? 'manual' : (mode === 'OFF' ? 'off' : ''));
+}
+function renderGraph(nodes, gateway, mode, running) {
+  const edges = $('svg-edges'), svgNodes = $('svg-nodes');
+  edges.innerHTML = ''; svgNodes.innerHTML = '';
+  const cx = 400, cy = 230, radius = 148;
+  const positions = {};
+  const others = nodes.filter(n => !n.isGateway);
+  if (gateway) positions[gateway.id] = { x:cx, y:cy };
+  others.forEach((n, idx) => {
+    const angle = (idx / Math.max(others.length, 1)) * Math.PI * 2 - Math.PI / 2;
+    positions[n.id] = { x:cx + Math.cos(angle)*radius, y:cy + Math.sin(angle)*radius };
+  });
+  if (gateway) {
+    const gp = positions[gateway.id];
+    others.forEach(n => {
+      const pp = positions[n.id]; if (!pp) return;
+      const routed = n.online && running && mode !== 'OFF';
+      const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+      line.setAttribute('x1', gp.x); line.setAttribute('y1', gp.y);
+      line.setAttribute('x2', pp.x); line.setAttribute('y2', pp.y);
+      line.setAttribute('stroke', routed ? (mode === 'AUTO' ? '#14b8a6' : '#f59e0b') : '#2a364c');
+      line.setAttribute('stroke-width', routed ? '2.5' : '1.5');
+      if (routed) line.classList.add('flow');
+      edges.appendChild(line);
+    });
+  }
+  nodes.forEach(n => {
+    const pos = positions[n.id]; if (!pos) return;
+    const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
+    if (n.online && !n.isGateway && mode !== 'OFF') {
+      g.style.cursor = 'pointer';
+      g.addEventListener('click', () => send(n.local ? 'TAKE_LEADER' : ('PROMOTE ' + n.id)));
+    }
+    const color = n.isGateway ? '#f59e0b' : (n.online ? '#14b8a6' : '#475569');
+    const r = n.isGateway ? 34 : 24;
+    if (n.isGateway) {
+      const glow = document.createElementNS('http://www.w3.org/2000/svg','circle');
+      glow.setAttribute('r', r+10); glow.setAttribute('fill','#f59e0b'); glow.setAttribute('fill-opacity','.14');
+      g.appendChild(glow);
+    }
+    const c = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    c.setAttribute('r', r); c.setAttribute('fill','#121721'); c.setAttribute('stroke', color);
+    c.setAttribute('stroke-width', n.isGateway ? '3' : '2'); g.appendChild(c);
+    const t = document.createElementNS('http://www.w3.org/2000/svg','text');
+    t.setAttribute('text-anchor','middle'); t.setAttribute('dominant-baseline','central');
+    t.setAttribute('fill', color); t.setAttribute('font-size', n.isGateway ? '11' : '10');
+    t.setAttribute('font-weight','700'); t.setAttribute('font-family','monospace');
+    t.textContent = n.isGateway ? 'GW' : (n.online ? 'ON' : 'OFF'); g.appendChild(t);
+    const label = document.createElementNS('http://www.w3.org/2000/svg','text');
+    label.setAttribute('y', r+18); label.setAttribute('text-anchor','middle');
+    label.setAttribute('fill','#e2e8f0'); label.setAttribute('font-size','12'); label.setAttribute('font-weight','600');
+    label.textContent = n.name; g.appendChild(label);
+    svgNodes.appendChild(g);
+  });
+}
+function nodeFromPeer(p, gatewayId) {
+  return { id:p.id, name:p.name || ('Peer #'+p.id), ip:p.ip, role:p.role === 'GATEWAY' ? 'Gateway' : 'Output',
+    state:p.state, online:p.online, isGateway:p.id === gatewayId, local:false, trusted:p.trusted,
+    tag:!p.trusted ? 'Unpaired' : (p.join ? 'Pair request' : (p.pairingOut ? 'Pairing' : 'Output')),
+    controlPort:p.controlPort, audioPort:p.audioPort, latencyUs:p.latencyUs, peer:p };
+}
+function openPeerDialog(id) {
+  S.dialogPeerId = id;
+  renderPeerDialog(nodeList(), nodeList().find(n => n.isGateway));
+  $('peer-dialog').classList.remove('hidden');
+}
+function closePeerDialog() {
+  S.dialogPeerId = null;
+  $('peer-dialog').classList.add('hidden');
+}
+function renderPeerDialog(nodes, gateway) {
+  if (S.dialogPeerId == null) return;
+  const n = nodes.find(x => x.id === S.dialogPeerId);
+  if (!n) { closePeerDialog(); return; }
+  const st = S.status;
+  const latency = n.latencyUs === 0xFFFFFFFF || n.latencyUs >= 0xFFFFFF00 ? '-' : (n.latencyUs/1000).toFixed(1)+' ms';
+  const localId = parseInt(st.DEVICE_ID || '0', 10);
+  const role = n.local ? (st.ROLE || 'NONE') : (n.peer ? n.peer.role : 'NONE');
+  const state = n.local ? (st.STATE || 'DOWN') : (n.peer ? n.peer.state : 'DOWN');
+  const btCap = n.local ? st.BT_CAPABLE === '1' : !!(n.peer && n.peer.btCapable);
+  const btQ = n.local ? st.BT_QUALITY : (n.peer ? String(n.peer.quality) : '0');
+  const paired = n.local ? true : !!n.trusted;
+  const join = !!(n.peer && n.peer.join);
+  const pairingOut = !!(n.peer && n.peer.pairingOut);
+  $('peer-dialog-title').textContent = n.name + (n.isGateway ? '  ★ Gateway' : '');
+  const rows = [
+    ['Peer ID', n.id],
+    ['IP', n.ip],
+    ['Control port', n.controlPort || 0],
+    ['Audio port', n.audioPort || 0],
+    ['Median latency', latency],
+    ['State', state],
+    ['Role', role],
+    ['BT capable', btCap ? 'yes' : 'no'],
+    ['BT quality', btQ + '%'],
+    ['Paired', paired ? 'yes' : 'no'],
+    ['Pair request', join ? 'yes (accept needed)' : 'no'],
+    ['Pairing in progress', pairingOut ? 'yes (waiting peer)' : 'no']
+  ];
+  $('peer-dialog-body').innerHTML = rows.map(([k,v]) =>
+    `<div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>`).join('');
+  const actions = $('peer-dialog-actions'); actions.innerHTML = '';
+  const add = (label, cls, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'action-btn ' + cls; b.textContent = label;
+    b.addEventListener('click', () => { fn(); closePeerDialog(); });
+    actions.appendChild(b);
+  };
+  if (!n.local && n.online && !n.isGateway) {
+    add('Promote', 'primary', () => send('PROMOTE ' + n.id));
+  }
+  if (n.local && n.online && !n.isGateway) {
+    add('Take gateway', 'primary', () => send('TAKE_LEADER'));
+  }
+  if (!n.local) {
+    const peer = n.peer;
+    if (paired) {
+      add('Unpair', 'danger', () => send('UNPAIR ' + n.id));
+    } else {
+      if (pairingOut) {
+        add('Cancel pairing', 'warn', () => send('REJECT ' + n.id));
+      } else {
+        add(join ? 'Accept pairing' : 'Pair up', 'primary', () => send('ACCEPT ' + n.id));
+        add('Reject', 'danger', () => send('REJECT ' + n.id));
+      }
+    }
+  }
+  add('Close', '', () => {});
+}
+
+function renderLogs() {
+  const filter = $('log-filter').value;
+  const out = $('log-output'); out.innerHTML = '';
+  const rows = S.logs.filter(l => filter === 'ALL' || l.level === filter ||
+    (filter === 'INFO' && ['ERROR','WARN','INFO'].includes(l.level)) ||
+    (filter === 'WARN' && ['ERROR','WARN'].includes(l.level)));
+  if (!rows.length) {
+    out.innerHTML = '<div style="color:#64748b;font-style:italic;text-align:center;padding:16px">No log entries matching filter.</div>';
+    return;
+  }
+  for (const l of rows) {
+    const row = document.createElement('div'); row.className = 'log-line';
+    const color = l.level === 'ROUTING' ? '#2dd4bf' : l.level === 'WARN' ? '#fbbf24' : l.level === 'ERROR' ? '#fb7185' : '#94a3b8';
+    row.innerHTML = `<span class="log-time">${esc(l.time)}</span><span class="log-level" style="color:${color}">[${l.level}]</span><span class="log-msg">${esc(l.message)}</span>`;
+    out.appendChild(row);
+  }
+  out.scrollTop = out.scrollHeight;
+}
+function applyData(statusRaw, peersRaw, logsRaw) {
+  S.connected = !!(statusRaw && statusRaw.trim());
+  S.status = parseStatus(statusRaw);
+  S.peers = parsePeers(peersRaw);
+  S.logs = parseLogs(logsRaw);
+  render();
+}
+window.edgebtApply = function(statusRaw, peersRaw, logsRaw) { S.pending = false; applyData(statusRaw, peersRaw, logsRaw); };
+window.edgebtCommandResult = function(ok, response) {
+  if (!ok) { toast(response || 'Command failed', 'warn'); }
+  else if (response && response.startsWith('ERR')) { toast(response, 'warn'); }
+  setTimeout(refresh, 80);
+};
+// UI actions
+$('peer-dialog-close').addEventListener('click', closePeerDialog);
+$('peer-dialog').addEventListener('click', e => { if (e.target === $('peer-dialog')) closePeerDialog(); });
+$('btn-discover').addEventListener('click', () => {
+  if (!S.connected) return;
+  send('DISCOVER');
+  toast('Discovery requested', 'info');
+});
+$('btn-start').addEventListener('click', () => {
+  const running = S.connected && !['DOWN','FAILED','DRAINING'].includes(S.status.STATE || 'DOWN');
+  send(running ? 'DOWN' : 'UP');
+});
+$('btn-promote').addEventListener('click', () => send('TAKE_LEADER'));
+$('routing-group').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+  if (!S.connected) return;
+  send('AUDIO_ROUTE ' + b.dataset.mode);
+}));
+$('pair-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const raw = $('pair-input').value.trim();
+  if (!/^\d+$/.test(raw)) { toast('Enter numeric peer ID', 'warn'); return; }
+  send('ACCEPT ' + raw);
+  $('pair-input').value = '';
+});
+$('tab-graph').addEventListener('click', () => { S.tab='GRAPH'; render(); });
+$('tab-log').addEventListener('click', () => { S.tab='LOG'; render(); });
+$('log-filter').addEventListener('change', renderLogs);
+$('btn-clear-log').addEventListener('click', () => send('CLEAR_LOGS'));
+setInterval(refresh, 500);
+refresh();
+</script>
+</body>
+</html>

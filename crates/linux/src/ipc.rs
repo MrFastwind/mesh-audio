@@ -4,7 +4,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use edge_bt_core::AudioRoutingMode;
+use edge_bt_core::{AudioRoutingMode, PlayerCommand};
 
 use crate::host::parse_mac;
 
@@ -18,6 +18,8 @@ pub enum Request {
     Discover,
     TakeLeader,
     AudioRoute(Option<AudioRoutingMode>),
+    PlayerCommand(PlayerCommand),
+    Promote(u32),
     Accept(u32),
     Reject(u32),
     Unpair(u32),
@@ -192,6 +194,35 @@ fn parse_request(line: &str) -> Request {
             }
             _ => Request::Invalid("AUDIO_ROUTE [auto|manual|off|toggle]".into()),
         },
+        "PLAYER" | "PLAYERCTL" | "PLAYER_CTL" => match parts.get(1).map(|v| v.to_ascii_lowercase())
+        {
+            Some(ref v) if matches!(v.as_str(), "play" | "start") => {
+                Request::PlayerCommand(PlayerCommand::Play)
+            }
+            Some(ref v) if matches!(v.as_str(), "pause") => {
+                Request::PlayerCommand(PlayerCommand::Pause)
+            }
+            Some(ref v) if matches!(v.as_str(), "next" | "forward") => {
+                Request::PlayerCommand(PlayerCommand::Next)
+            }
+            Some(ref v) if matches!(v.as_str(), "previous" | "prev" | "back") => {
+                Request::PlayerCommand(PlayerCommand::Previous)
+            }
+            Some(ref v) if matches!(v.as_str(), "stop") => {
+                Request::PlayerCommand(PlayerCommand::Stop)
+            }
+            Some(ref v) if matches!(v.as_str(), "toggle" | "play-pause" | "playpause") => {
+                Request::PlayerCommand(PlayerCommand::Toggle)
+            }
+            _ => Request::Invalid("PLAYER play|pause|next|previous|stop|toggle".into()),
+        },
+        "PROMOTE" => {
+            if let Some(id) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
+                Request::Promote(id)
+            } else {
+                Request::Invalid("PROMOTE device_id".into())
+            }
+        }
         "ACCEPT" => {
             if let Some(id) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
                 Request::Accept(id)

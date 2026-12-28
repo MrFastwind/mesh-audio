@@ -22,7 +22,7 @@ Core C ABI header: `include/edge_bt.h`.
 ```sh
 ./target/release/edge-bt-linux \
   --device-id 1 \
-  --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 \
+  --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 --bt-name "Headset" \
   --bt-driver bluetoothctl \
   --control-port 47100 --audio-port 47101 \
   --audio-driver pipewire --pulse-sink @DEFAULT_SINK@ \
@@ -41,10 +41,13 @@ edge-bt-linux --device-id 1 --audio-driver pipewire --virtual-audio edge-bt-1 \
 
 This creates owned PipeWire nodes `<prefix>-in` (Audio/Sink, capture) and
 `<prefix>-out` (Audio/Source, program listen), plus a playback stream to the
-resolved `--pulse-sink`. While routing is active, existing app streams and the
-default sink move to `<prefix>-in` so local system audio is captured; the output
-stream targets the previously resolved physical sink. On routing OFF, Down, or
-shutdown, moved streams and the default sink are restored. Nodes are removed on
+resolved `--pulse-sink`. While routing is active as candidate, existing app
+streams and the default sink move to `<prefix>-in` so local system audio is
+captured for uplink. When local device is gateway, the default sink, app
+streams, and EdgeBT playback stream target the connected Bluetooth sink
+(auto-detected under `--bt-driver auto`, or from shared `BT_INFO` after
+promotion), falling back to the resolved physical/default sink. On routing OFF,
+Down, or shutdown, moved streams and the default sink are restored. Nodes are removed on
 Down/shutdown. `--audio-driver pulse` remains as a legacy CLI fallback for tests.
 
 ## Discovery, pairing, gateway control
@@ -63,7 +66,7 @@ edge-bt-linux --device-id 1 --bt-capable --bt-endpoint AA:BB:CC:DD:EE:01 --ipc-s
 edge-bt-ui --socket /tmp/edge-bt.sock
 ```
 
-Layout: top Start/Stop + Promote (gateway) actions; Peers section with peer list, pairing input, Search, Show unpaired and Audio routing toggle; Graph/Log tabs; bottom status bar + online/routing indicator. Advanced BT/IPC controls are collapsed. Toggling routing on any device is relayed by the gateway to all trusted peers. IPC runs on a background worker so the GTK loop stays responsive. IPC protocol: line commands, responses end with `END`.
+Linux UI uses WebKitGTK 6 dashboard: top Start/Promote + AUTO/MANUAL/OFF segmented control; Peers panel with cards/actions + pairing ID input; interactive SVG Graph and filtered Log tabs; bottom status bar + live indicator. Build needs `webkitgtk-6.0` dev package. IPC runs on a background worker so the GTK loop stays responsive. IPC protocol: line commands, responses end with `END`.
 
 ## Android app
 
@@ -75,7 +78,7 @@ Logs: in-app log view, `Share log`, logcat tag `EdgeBT`, and
 ## Linux install and systemd
 
 ```sh
-make install-linux     # GUI + daemon + config template + desktop + systemd user unit
+make install-linux     # GUI + daemon + config + desktop + systemd user unit (needs webkitgtk-6.0 dev)
 # or:
 make install-gui       # edge-bt-ui + desktop launcher
 make install-daemon    # edge-bt-linux + env config + systemd user service (enabled+started)

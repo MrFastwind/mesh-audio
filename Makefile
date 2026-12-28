@@ -22,9 +22,12 @@ GRADLE_TASK := $(if $(filter release,$(BUILD_TYPE)),assembleRelease,assembleDebu
 APK := $(ANDROID_DIR)/app/build/outputs/apk/$(BUILD_TYPE)/app-$(BUILD_TYPE).apk
 ANDROID_ABIS ?= arm64-v8a x86_64
 UI_SRC := $(ROOT)/crates/linux-ui/edge_bt_ui.c
+UI_HTML := $(ROOT)/crates/linux-ui/ui.html
+UI_HTML_H := $(ROOT)/target/ui_html.h
+UI_EMBED := $(ROOT)/scripts/embed-ui.py
 UI_BIN := $(ROOT)/target/release/edge-bt-ui
-GTK_CFLAGS := $(shell pkg-config --cflags gtk4 2>/dev/null)
-GTK_LIBS := $(shell pkg-config --libs gtk4 2>/dev/null)
+UI_CFLAGS := $(shell pkg-config --cflags webkitgtk-6.0 2>/dev/null)
+UI_LIBS := $(shell pkg-config --libs webkitgtk-6.0 2>/dev/null)
 PACKAGING_DIR := $(ROOT)/packaging/linux
 APP_DIR ?= $(PREFIX)/share/applications
 SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
@@ -82,10 +85,14 @@ build-daemon:
 
 build-ui: $(UI_BIN)
 
-$(UI_BIN): $(UI_SRC)
+$(UI_HTML_H): $(UI_HTML) $(UI_EMBED)
 	@mkdir -p "$(dir $@)"
-	@pkg-config --exists gtk4 || { echo "error: GTK4 dev package not found (pkg-config gtk4)"; exit 1; }
-	gcc -std=c11 -O2 -Wall -Wextra -Werror $(GTK_CFLAGS) "$(UI_SRC)" $(GTK_LIBS) -o "$@"
+	python3 "$(UI_EMBED)" "$(UI_HTML)" "$(UI_HTML_H)"
+
+$(UI_BIN): $(UI_SRC) $(UI_HTML_H)
+	@mkdir -p "$(dir $@)"
+	@pkg-config --exists webkitgtk-6.0 || { echo "error: WebKitGTK 6 dev package not found (pkg-config webkitgtk-6.0)"; exit 1; }
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -I"$(dir $(UI_HTML_H))" $(UI_CFLAGS) "$(UI_SRC)" $(UI_LIBS) -o "$@"
 
 check-android-tools:
 	@if [ -z "$(JAVA_HOME)" ] || [ ! -x "$(JAVA_HOME)/bin/java" ]; then \
@@ -102,6 +109,8 @@ check-android-tools:
 		echo "error: missing Rust Android targets; run: rustup target add aarch64-linux-android x86_64-linux-android"; exit 1; fi
 
 android-native: check-android-tools
+	@mkdir -p "$(ANDROID_DIR)/app/src/main/assets"
+	@cp "$(UI_HTML)" "$(ANDROID_DIR)/app/src/main/assets/ui.html"
 	@set -e; \
 	for abi in $(ANDROID_ABIS); do \
 		case "$$abi" in \

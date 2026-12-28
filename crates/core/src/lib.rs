@@ -3,5 +3,6 @@ pub mod ffi;
 pub mod protocol;
 
 pub use engine::{
-    Addr, AudioRoutingMode, Config, Engine, Host, LogLevel, PeerInfo, Role, Snapshot, State, Status,
+    Addr, AudioRoutingMode, Config, Engine, Host, LogLevel, PeerInfo, PlayerCommand, Role,
+    Snapshot, State, Status,
 };

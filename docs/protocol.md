@@ -94,6 +94,33 @@ Routing mode is tri-state: `0=AUTO`, `1=MANUAL`, `2=OFF`.
 - OFF stops capture, TCP uplink send, jitter/mixer work, and playback without
   destroying virtual audio endpoints. Re-enable clears stale queues first.
 
+### Remote promotion
+
+- `PROMOTE_PEER` targets a trusted peer by ID. Any trusted device may request
+  another trusted online device to promote itself.
+- Target calls local promote (sets MANUAL, claims next epoch) and normal gateway
+  claim/handoff propagates. Untrusted requests ignored.
+
+### Player control
+
+- `PLAYER_CTL` is gateway-only outbound: gateway sends to every trusted peer and
+  invokes its own local player callback. Non-gateway send returns state error.
+- Commands: `0=PLAY`, `1=PAUSE`, `2=NEXT`, `3=PREVIOUS`, `4=STOP`, `5=TOGGLE`.
+- Receivers accept only from current gateway ID and trusted sender, then dispatch
+  to local player integration (Linux `playerctl`, Android media key events).
+
+### Bluetooth quality handoff and device sharing
+
+- `BT_INFO` (`0x12`) shares endpoint MAC + optional display name between trusted
+  peers on link change and once per newly trusted peer.
+- New gateway selects old gateway's shared BT endpoint before its own configured
+  endpoint, updates `GATEWAY_CLAIM.bt_endpoint`, connects that device, and old
+  gateway disconnects on accepting higher epoch.
+- AUTO switching uses EWMA BT quality with margin/dwell/cooldown. If incumbent
+  current BT quality falls below `BT_LOW_QUALITY_PCT=30`, any strictly better
+  candidate qualifies after dwell with margin and cooldown bypassed.
+- MANUAL still blocks planned quality switches; hard failover remains active.
+
 ### Claim and handoff
 
 1. Winner increments epoch (`new_epoch = current_epoch + 1`), sends `GATEWAY_CLAIM` with `epoch=new_epoch`, endpoint, and reason.

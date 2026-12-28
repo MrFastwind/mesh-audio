@@ -45,6 +45,7 @@ struct Shared {
     routing_enabled: Arc<AtomicBool>,
     virtual_input_node: String,
     manage_default_sink: bool,
+    bt_endpoint: Mutex<Option<[u8; 6]>>,
     inner: Mutex<Inner>,
 }
 
@@ -61,9 +62,11 @@ struct Inner {
     output_enabled: bool,
     default_sink_taken: bool,
     restore_default_sink: Option<String>,
+    gateway_app_sink: Option<String>,
     moved_sink_inputs: Vec<(String, String)>,
     playback_epoch: Arc<AtomicU32>,
     last_error: Option<String>,
+    output_target: String,
 }
 
 #[repr(C)]
@@ -106,6 +109,12 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
     fn ebt_pw_set_bt_active(handle: *mut c_void, active: c_int);
+    fn ebt_pw_set_bt_target(
+        handle: *mut c_void,
+        target: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> c_int;
     fn ebt_pw_write_monitor(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
     fn ebt_pw_write_bt(handle: *mut c_void, samples: *const i16, count: usize) -> c_int;
     fn ebt_pw_flush(handle: *mut c_void);
@@ -138,6 +147,20 @@ fn push_capture(queue: &Arc<Mutex<VecDeque<PcmChunk>>>, chunk: PcmChunk) {
         }
         q.push_back(chunk);
     }
+}
+
+fn bt_sink_prefix(endpoint: [u8; 6]) -> String {
+    format!(
+        "bluez_output.{:02X}_{:02X}_{:02X}_{:02X}_{:02X}_{:02X}",
+        endpoint[0], endpoint[1], endpoint[2], endpoint[3], endpoint[4], endpoint[5]
+    )
+}
+
+fn find_bt_sink(endpoint: [u8; 6]) -> Option<String> {
+    let prefix = bt_sink_prefix(endpoint);
+    list_sink_names()
+        .into_values()
+        .find(|name| name == &prefix || name.starts_with(&format!("{prefix}.")))
 }
 
 fn query_default_sink() -> Option<String> {
@@ -258,10 +281,7 @@ fn move_sink_input(id: &str, sink: &str) -> Result<(), String> {
     }
 }
 
-fn move_existing_streams(logger: &Logger, virtual_node: &str, inner: &mut Inner) {
-    if !inner.moved_sink_inputs.is_empty() {
-        return;
-    }
+fn move_app_streams_to(logger: &Logger, target_node: &str, inner: &mut Inner) {
     let sinks = list_sink_names();
     let inputs = list_app_sink_inputs();
     let mut moved = 0usize;
@@ -272,14 +292,16 @@ fn move_existing_streams(logger: &Logger, virtual_node: &str, inner: &mut Inner)
         let Some(sink_name) = sinks.get(&sink_idx).cloned() else {
             continue;
         };
-        if sink_name == virtual_node {
+        if sink_name == target_node {
             continue;
         }
-        match move_sink_input(&id, virtual_node) {
-            Ok(()) => {
-                inner.moved_sink_inputs.push((id, sink_name));
-                moved += 1;
-            }
+        if !inner.moved_sink_inputs.iter().any(|(x, _)| x == &id) {
+            inner
+                .moved_sink_inputs
+                .push((id.clone(), sink_name.clone()));
+        }
+        match move_sink_input(&id, target_node) {
+            Ok(()) => moved += 1,
             Err(e) => logger.log(
                 LogLevel::Debug,
                 "audio",
@@ -291,12 +313,17 @@ fn move_existing_streams(logger: &Logger, virtual_node: &str, inner: &mut Inner)
         logger.log(
             LogLevel::Info,
             "audio",
-            &format!("moved {moved} existing app stream(s) into {virtual_node}"),
+            &format!("moved {moved} app stream(s) to {target_node}"),
         );
     }
 }
 
-fn restore_moved_streams(logger: &Logger, virtual_node: &str, inner: &mut Inner) {
+fn restore_moved_streams(
+    logger: &Logger,
+    virtual_node: &str,
+    gateway_sink: Option<&str>,
+    inner: &mut Inner,
+) {
     if inner.moved_sink_inputs.is_empty() {
         return;
     }
@@ -308,9 +335,10 @@ fn restore_moved_streams(logger: &Logger, virtual_node: &str, inner: &mut Inner)
     let moved = std::mem::take(&mut inner.moved_sink_inputs);
     let mut restored = 0usize;
     for (id, orig) in moved {
-        if current.get(&id).map(String::as_str) == Some(virtual_node)
-            && move_sink_input(&id, &orig).is_ok()
-        {
+        let cur = current.get(&id).map(String::as_str);
+        let from_managed =
+            cur == Some(virtual_node) || gateway_sink.map(|g| cur == Some(g)).unwrap_or(false);
+        if from_managed && cur != Some(orig.as_str()) && move_sink_input(&id, &orig).is_ok() {
             restored += 1;
         }
     }
@@ -333,6 +361,8 @@ fn take_managed_default(logger: &Logger, virtual_node: &str, fallback: &str, inn
             inner.restore_default_sink = Some(fallback.to_string());
         }
         inner.default_sink_taken = true;
+        inner.gateway_app_sink = None;
+        move_app_streams_to(logger, virtual_node, inner);
         return;
     }
     match set_default_sink(virtual_node) {
@@ -346,9 +376,12 @@ fn take_managed_default(logger: &Logger, virtual_node: &str, fallback: &str, inn
                     current.as_deref().unwrap_or("unknown")
                 ),
             );
-            inner.restore_default_sink = current;
+            if inner.restore_default_sink.is_none() {
+                inner.restore_default_sink = current;
+            }
             inner.default_sink_taken = true;
-            move_existing_streams(logger, virtual_node, inner);
+            inner.gateway_app_sink = None;
+            move_app_streams_to(logger, virtual_node, inner);
         }
         Err(e) => logger.log(
             LogLevel::Error,
@@ -358,16 +391,52 @@ fn take_managed_default(logger: &Logger, virtual_node: &str, fallback: &str, inn
     }
 }
 
-fn restore_managed_default(logger: &Logger, virtual_node: &str, inner: &mut Inner) {
-    if !inner.default_sink_taken {
+fn route_gateway_apps(logger: &Logger, target: &str, inner: &mut Inner) {
+    if inner.gateway_app_sink.as_deref() == Some(target) {
         return;
     }
+    let current = query_default_sink();
+    if inner.restore_default_sink.is_none() {
+        inner.restore_default_sink = current.clone().or_else(|| Some(target.to_string()));
+    }
     inner.default_sink_taken = false;
+    if current.as_deref() != Some(target) {
+        match set_default_sink(target) {
+            Ok(()) => logger.log(
+                LogLevel::Info,
+                "audio",
+                &format!(
+                    "default sink switched to {target} for gateway playback (was {})",
+                    current.as_deref().unwrap_or("unknown")
+                ),
+            ),
+            Err(e) => logger.log(
+                LogLevel::Warn,
+                "audio",
+                &format!("failed to set default sink {target}: {e}"),
+            ),
+        }
+    }
+    move_app_streams_to(logger, target, inner);
+    inner.gateway_app_sink = Some(target.to_string());
+}
+
+fn restore_managed_default(logger: &Logger, virtual_node: &str, inner: &mut Inner) {
+    let gateway_sink = inner.gateway_app_sink.take();
+    let was_taken = inner.default_sink_taken;
+    inner.default_sink_taken = false;
+    if !was_taken && gateway_sink.is_none() && inner.restore_default_sink.is_none() {
+        return;
+    }
     let Some(orig) = inner.restore_default_sink.take() else {
+        restore_moved_streams(logger, virtual_node, gateway_sink.as_deref(), inner);
         return;
     };
-    restore_moved_streams(logger, virtual_node, inner);
-    if query_default_sink().as_deref() != Some(virtual_node) {
+    restore_moved_streams(logger, virtual_node, gateway_sink.as_deref(), inner);
+    let current = query_default_sink();
+    let managed =
+        current.as_deref() == Some(virtual_node) || gateway_sink.as_deref() == current.as_deref();
+    if !managed {
         logger.log(
             LogLevel::Info,
             "audio",
@@ -444,12 +513,13 @@ impl AudioPipeline {
         }
         Self {
             shared: Arc::new(Shared {
-                config,
+                config: config.clone(),
                 logger,
                 capture: Arc::new(Mutex::new(VecDeque::new())),
                 routing_enabled: Arc::new(AtomicBool::new(true)),
                 virtual_input_node,
                 manage_default_sink,
+                bt_endpoint: Mutex::new(None),
                 inner: Mutex::new(Inner {
                     state: State::Down,
                     role: Role::None,
@@ -463,9 +533,11 @@ impl AudioPipeline {
                     output_enabled: false,
                     default_sink_taken: false,
                     restore_default_sink: None,
+                    gateway_app_sink: None,
                     moved_sink_inputs: Vec::new(),
                     playback_epoch: Arc::new(AtomicU32::new(0)),
                     last_error: None,
+                    output_target: config.bt_sink.clone(),
                 }),
             }),
         }
@@ -519,6 +591,75 @@ impl AudioPipeline {
         self.shared
             .logger
             .log(LogLevel::Info, "audio", "routing enabled by controller");
+    }
+
+    pub fn set_bt_endpoint(&self, endpoint: [u8; 6]) {
+        if let Ok(mut ep) = self.shared.bt_endpoint.lock() {
+            *ep = if endpoint == [0u8; 6] {
+                None
+            } else {
+                Some(endpoint)
+            };
+        }
+    }
+
+    pub fn refresh_output_target(&self) {
+        if self.shared.config.driver != "pipewire" {
+            return;
+        }
+        let endpoint = self.shared.bt_endpoint.lock().ok().and_then(|ep| *ep);
+        let mut inner = match self.shared.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let base = self.shared.config.bt_sink.clone();
+        let desired = if inner.role == Role::Gateway {
+            endpoint
+                .and_then(find_bt_sink)
+                .unwrap_or_else(|| base.clone())
+        } else {
+            base
+        };
+        if desired != inner.output_target {
+            let Some(pw) = inner.pw.as_ref() else {
+                inner.output_target = desired.clone();
+                if inner.role == Role::Gateway && self.shared.manage_default_sink {
+                    route_gateway_apps(&self.shared.logger, &desired, &mut inner);
+                }
+                return;
+            };
+            let ctarget = match CString::new(desired.as_str()) {
+                Ok(v) => v,
+                Err(_) => return,
+            };
+            let mut err = [0 as c_char; 256];
+            let rc = unsafe {
+                ebt_pw_set_bt_target(pw.raw, ctarget.as_ptr(), err.as_mut_ptr(), err.len())
+            };
+            if rc == 0 {
+                let previous = std::mem::replace(&mut inner.output_target, desired);
+                self.shared.logger.log(
+                    LogLevel::Info,
+                    "audio",
+                    &format!(
+                        "output target switched {} -> {}",
+                        previous, inner.output_target
+                    ),
+                );
+            } else {
+                let msg = c_err(&err);
+                self.shared.logger.log(
+                    LogLevel::Error,
+                    "audio",
+                    &format!("failed to switch output target to {desired}: {msg}"),
+                );
+                return;
+            }
+        }
+        if inner.role == Role::Gateway && self.shared.manage_default_sink {
+            let target = inner.output_target.clone();
+            route_gateway_apps(&self.shared.logger, &target, &mut inner);
+        }
     }
 
     pub fn on_state(&self, state: State, role: Role, epoch: u32) {
@@ -601,6 +742,7 @@ impl AudioPipeline {
 
         let routing_on = self.shared.routing_enabled.load(Ordering::SeqCst);
         let want_capture = routing_on
+            && role != Role::Gateway
             && matches!(
                 state,
                 State::Starting | State::Up | State::Degraded | State::Migrating
@@ -771,8 +913,8 @@ impl AudioPipeline {
                 return;
             }
         };
-        let target =
-            CString::new(cfg.bt_sink.as_str()).unwrap_or_else(|_| CString::new("").unwrap());
+        let target = CString::new(inner.output_target.as_str())
+            .unwrap_or_else(|_| CString::new("").unwrap());
         let mut err = [0 as c_char; 256];
         unsafe {
             let raw = ebt_pw_new(
@@ -816,7 +958,7 @@ impl AudioPipeline {
             "audio",
             &format!(
                 "pipewire graph ready prefix={} virtual_in={}-in virtual_out={}-out target={}",
-                prefix, prefix, prefix, cfg.bt_sink
+                prefix, prefix, prefix, inner.output_target
             ),
         );
     }

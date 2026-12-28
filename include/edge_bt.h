@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define EBT_ABI_VERSION 9
+#define EBT_ABI_VERSION 12
 
 typedef struct ebt_ctx ebt_ctx;
 
@@ -45,6 +45,15 @@ typedef enum ebt_role {
     EBT_ROLE_GATEWAY = 2
 } ebt_role;
 
+typedef enum ebt_player_command {
+    EBT_PLAYER_PLAY = 0,
+    EBT_PLAYER_PAUSE = 1,
+    EBT_PLAYER_NEXT = 2,
+    EBT_PLAYER_PREVIOUS = 3,
+    EBT_PLAYER_STOP = 4,
+    EBT_PLAYER_TOGGLE = 5
+} ebt_player_command;
+
 typedef struct ebt_addr {
     uint8_t family;      /* 0 = none, 4 = IPv4, 6 = IPv6 */
     uint16_t port;       /* host byte order */
@@ -79,6 +88,7 @@ typedef struct ebt_callbacks {
     void (*audio_route_changed)(void *user, ebt_state state, ebt_role role,
                                 uint32_t gateway_id, const ebt_addr *gateway,
                                 uint32_t epoch, uint8_t routing_mode);
+    void (*player_command)(void *user, uint8_t command);
     void (*log)(void *user, ebt_log_level level,
                 const char *component, const char *message);
 } ebt_callbacks;
@@ -139,6 +149,9 @@ int ebt_set_audio_routing(ebt_ctx *ctx, uint8_t enabled, uint64_t now_us);
 int ebt_set_audio_routing_mode(ebt_ctx *ctx, uint8_t mode, uint64_t now_us);
 int ebt_audio_routing_enabled(const ebt_ctx *ctx);
 int ebt_audio_routing_mode(const ebt_ctx *ctx);
+int ebt_send_player_command(ebt_ctx *ctx, uint8_t command, uint64_t now_us);
+int ebt_request_promote(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
+int ebt_set_bt_device_info(ebt_ctx *ctx, const uint8_t endpoint[6], const char *name);
 int ebt_accept_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
 int ebt_reject_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);
 int ebt_unpair_device(ebt_ctx *ctx, uint32_t device_id, uint64_t now_us);

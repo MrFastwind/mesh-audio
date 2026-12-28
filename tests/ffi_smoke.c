@@ -98,6 +98,7 @@ int main(void) {
     assert(ebt_set_audio_routing_mode(ctx, 1, 100002) == EBT_OK);
     assert(ebt_audio_routing_mode(ctx) == 1);
     assert(ebt_set_audio_routing_mode(ctx, 0, 100002) == EBT_OK);
+    assert(ebt_send_player_command(ctx, EBT_PLAYER_NEXT, 100002) == EBT_OK);
 
     int16_t pcm[4] = {1, -1, 2, -2};
     assert(ebt_on_capture_pcm(ctx, pcm, 2, 2, 48000, 1000) == EBT_OK);

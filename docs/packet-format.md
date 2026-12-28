@@ -58,6 +58,9 @@ Flags:
 | `0x0D` | `PAIR_REJECT` | 4 |
 | `0x0E` | `PAIR_CONFIRM` | 4 |
 | `0x0F` | `AUDIO_ROUTE` | 2 |
+| `0x10` | `PLAYER_CTL` | 2 |
+| `0x11` | `PROMOTE_PEER` | 4 |
+| `0x12` | `BT_INFO` | 7-70 |
 
 ## Payload layouts
 
@@ -164,6 +167,27 @@ Header `sender_id` must be a trusted member. Heartbeat location fields are reser
 | 0 | 1 | `mode` | `0=AUTO`, `1=MANUAL`, `2=OFF` |
 | 1 | 1 | `reserved` | send `0`, ignore on receive |
 
+### PLAYER_CTL (`0x10`)
+
+| Offset | Size | Field | Notes |
+|---:|---:|---|---|
+| 0 | 1 | `command` | `0=play, 1=pause, 2=next, 3=previous, 4=stop, 5=toggle` |
+| 1 | 1 | `reserved` | send `0`, ignore on receive |
+
+### PROMOTE_PEER (`0x11`)
+
+| Offset | Size | Field | Notes |
+|---:|---:|---|---|
+| 0 | 4 | `device_id` | target peer requested to promote itself |
+
+### BT_INFO (`0x12`)
+
+| Offset | Size | Field | Notes |
+|---:|---:|---|---|
+| 0 | 6 | `bt_endpoint` | Bluetooth device MAC; all zero when unavailable |
+| 6 | 1 | `name_len` | 0-63 |
+| 7 | `name_len` | `name_utf8` | display name |
+
 ### PAIR_* (`0x0B`-`0x0E`)
 
 All pairing messages use the same 4-byte payload:
@@ -187,6 +211,9 @@ Heartbeat response ACK (`ACK_REQ`) carries median RTT latency measurement; peer 
 - Reject `AUDIO` with `channels` outside `1..2` or `codec > 2`.
 - Reject `AUDIO` when `frame_count == 0`, except `AUDIO_DTX` with empty data.
 - Reject `AUDIO_ROUTE` unless `payload_len == 2` and `mode <= 2`.
+- Reject `PLAYER_CTL` unless `payload_len == 2` and `command <= 5`.
+- Reject `PROMOTE_PEER` unless `payload_len == 4`.
+- Reject `BT_INFO` unless length is 7..70 and matches `7 + name_len`.
 - Heartbeat routing mode is ignored unless both bits 7+6 are set (compatibility with older peers).
 - Reject `JOIN_REQUEST` unless `payload_len == 0`.
 - Reject `MEMBER_ADMIT` unless `payload_len == 4`.

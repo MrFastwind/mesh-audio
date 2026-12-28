@@ -8,6 +8,8 @@ import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.view.KeyEvent;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -64,7 +66,8 @@ public final class EngineRunner implements Runnable {
         public long latencyUs;
     }
 
-    public static final class Config {
+    public static final class Config implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         public int deviceId = 2;
         public int controlPort = 47100;
         public int audioPort = 47101;
@@ -114,6 +117,8 @@ public final class EngineRunner implements Runnable {
     private volatile int pipelineRole = 0;
     private volatile int pipelineEpoch = 0;
     private volatile int routingMode = 0;
+    private volatile String rawStatus = "";
+    private volatile String rawPeers = "";
     private long startNs;
     private long lastStatusNs;
     private long lastStatsNs;
@@ -126,7 +131,21 @@ public final class EngineRunner implements Runnable {
     private int playbackPeak = 0;
     private BluetoothProfile a2dpProxy;
     private BluetoothDevice pendingBtDevice;
+    private volatile byte[] pendingBtNameEndpoint;
+    private volatile String pendingBtName;
     private String pendingBtMac = "";
+    private final Object btLinkLock = new Object();
+    private int pendingBtLinkState = 0; /* 0 none, 1 disconnected, 2 connected */
+    private byte[] pendingBtLinkEndpoint;
+    private int pendingBtLinkRssi = -100;
+    private int pendingBtLinkQuality = 0;
+    private boolean lastBtLinkConnected = false;
+    private int lastBtLinkQuality = -1;
+    private int lastBtLinkRssi = -128;
+    private long lastBtProbeUs = 0;
+    private boolean btRssiWarned = false;
+    private boolean btLookupWarned = false;
+    private int btDisconnectProbes = 0;
     private AudioRecord audioRecord;
     private Thread captureThread;
     private volatile boolean capturing = false;
@@ -223,6 +242,10 @@ public final class EngineRunner implements Runnable {
         commands.add(new int[]{4, 0});
     }
 
+    public void promotePeer(int deviceId) {
+        commands.add(new int[]{8, deviceId});
+    }
+
     public void toggleAudioRouting() {
         commands.add(new int[]{6, -1});
     }
@@ -231,8 +254,43 @@ public final class EngineRunner implements Runnable {
         return routingMode;
     }
 
+    public void setAudioRoutingMode(int mode) {
+        commands.add(new int[]{6, mode});
+    }
+
+    public String getRawStatus() {
+        return rawStatus;
+    }
+
+    public String getRawPeers() {
+        return rawPeers;
+    }
+
     public boolean isRoutingEnabled() {
         return routingMode != 2;
+    }
+
+    public void sendPlayerCommand(int command) {
+        commands.add(new int[]{7, command});
+    }
+
+    private void receivePlayerCommand(int command) {
+        int keyCode;
+        switch (command) {
+            case 0: keyCode = KeyEvent.KEYCODE_MEDIA_PLAY; break;
+            case 1: keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+            case 2: keyCode = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            case 3: keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case 4: keyCode = KeyEvent.KEYCODE_MEDIA_STOP; break;
+            case 5: keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break;
+            default: return;
+        }
+        logger.log(AppLogger.INFO, "player", "received media command " + command);
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+        }
     }
 
     public static String routingModeName(int mode) {
@@ -301,6 +359,22 @@ public final class EngineRunner implements Runnable {
     @Override
     public void run() {
         startNs = System.nanoTime();
+        String detectedBtName = null;
+        if (config.btCapable) {
+            BluetoothDevice connected = findConnectedAudioDevice();
+            if (connected != null) {
+                byte[] ep = parseMac(connected.getAddress());
+                if (!isZeroMac(ep)) {
+                    config.btEndpoint = ep;
+                    try {
+                        detectedBtName = connected.getName();
+                    } catch (Throwable ignored) {
+                    }
+                    logger.log(AppLogger.INFO, "bt", "detected connected audio device "
+                            + fmtMac(ep) + " (" + detectedBtName + ")");
+                }
+            }
+        }
         logger.log(AppLogger.INFO, "main", String.format(Locale.US,
                 "starting android engine device_id=%d control_port=%d audio_port=%d bt_capable=%s bt_endpoint=%s bt_quality=%d seeds=%d pair_count=%d capture=%s playback=%s",
                 config.deviceId, config.controlPort, config.audioPort, config.btCapable,
@@ -344,6 +418,11 @@ public final class EngineRunner implements Runnable {
                         }
 
                         @Override
+                        public void onPlayerCommand(int command) {
+                            receivePlayerCommand(command);
+                        }
+
+                        @Override
                         public void onAudioRouteChanged(int state, int role,
                                 int gatewayId, int epoch, int mode) {
                             routingMode = mode;
@@ -379,10 +458,26 @@ public final class EngineRunner implements Runnable {
             logger.log(rc == 0 ? AppLogger.INFO : AppLogger.ERROR, "main",
                     "native up rc=" + rc);
             if (config.btCapable) {
-                rc = NativeCore.onBtLink(nativeHandle, true, config.btEndpoint, -50,
-                        config.btQuality, nowUs());
-                logger.log(AppLogger.INFO, "bt", "initial bt link quality="
-                        + config.btQuality + " rc=" + rc);
+                boolean linked = isBtEndpointConnected(config.btEndpoint);
+                String initialBtName = detectedBtName;
+                if (initialBtName == null && !isZeroMac(config.btEndpoint)) {
+                    initialBtName = resolveBluetoothName(config.btEndpoint);
+                }
+                if (!isZeroMac(config.btEndpoint) && initialBtName != null
+                        && !initialBtName.trim().isEmpty()) {
+                    NativeCore.setBtDeviceInfo(nativeHandle, config.btEndpoint,
+                            initialBtName.trim());
+                }
+                int initialQuality = linked ? config.btQuality : 0;
+                int initialRssi = linked ? -50 : -100;
+                rc = NativeCore.onBtLink(nativeHandle, linked, config.btEndpoint,
+                        initialRssi, initialQuality, nowUs());
+                lastBtLinkConnected = linked;
+                lastBtLinkQuality = initialQuality;
+                lastBtLinkRssi = initialRssi;
+                logger.log(AppLogger.INFO, "bt", "initial bt link endpoint="
+                        + fmtMac(config.btEndpoint) + " linked=" + linked
+                        + " quality=" + initialQuality + " rc=" + rc);
             }
             startAudioSender();
             startPlaybackThread();
@@ -401,6 +496,9 @@ public final class EngineRunner implements Runnable {
                 if (rc != 0 && rc != -4) {
                     logger.log(AppLogger.WARN, "main", "tick rc=" + rc);
                 }
+                flushPendingBtInfo();
+                flushPendingBtLink(now);
+                probeBluetoothLink(now);
                 if (statusDirty || now - lastStatusNs >= 500_000L) {
                     lastStatusNs = now;
                     statusDirty = false;
@@ -827,6 +925,16 @@ public final class EngineRunner implements Runnable {
                             + " rc=" + rc);
                     break;
                 }
+                case 7:
+                    rc = NativeCore.sendPlayerCommand(nativeHandle, id, now);
+                    logger.log(rc == 0 ? AppLogger.INFO : AppLogger.WARN,
+                            "player", "send player command=" + id + " rc=" + rc);
+                    break;
+                case 8:
+                    rc = NativeCore.requestPromote(nativeHandle, id, now);
+                    logger.log(rc == 0 ? AppLogger.INFO : AppLogger.WARN,
+                            "election", "promote peer=" + id + " rc=" + rc);
+                    break;
                 default:
                     break;
             }
@@ -1011,6 +1119,43 @@ public final class EngineRunner implements Runnable {
         sb.append(graph);
         sb.append("Peers: ").append(peers.size()).append(" known\n");
         sb.append("Log file: ").append(logger.getLogFile().getAbsolutePath());
+        StringBuilder raw = new StringBuilder();
+        raw.append("STATE ").append(stateName(state)).append('\n')
+                .append("ROLE ").append(roleName(role)).append('\n')
+                .append("EPOCH ").append(epoch).append('\n')
+                .append("GATEWAY ").append(gateway).append('\n')
+                .append("PEERS ").append(peers.size()).append('\n')
+                .append("TRUSTED ").append(trustedCount).append('\n')
+                .append("BT_CAPABLE ").append(config.btCapable ? 1 : 0).append('\n')
+                .append("BT_CONNECTED ").append(btConnected).append('\n')
+                .append("BT_QUALITY ").append(btQuality).append('\n')
+                .append("ELIGIBLE ").append(routingMode != 2 ? 1 : 0).append('\n')
+                .append("AUDIO_ROUTING ").append(routingMode != 2 ? 1 : 0).append('\n')
+                .append("AUDIO_MODE ").append(routingModeName(routingMode)).append('\n')
+                .append("DEVICE_ID ").append(config.deviceId).append('\n')
+                .append("HOSTNAME ").append(DeviceIdentity.hostname(context)).append('\n')
+                .append("CONTROL_PORT ").append(config.controlPort).append('\n')
+                .append("AUDIO_PORT ").append(config.audioPort).append('\n')
+                .append("LOCAL_IP ").append(localAddresses()).append('\n');
+        rawStatus = raw.toString();
+        StringBuilder rawP = new StringBuilder();
+        for (PeerInfo p : peers) {
+            rawP.append("PEER ").append(p.id)
+                    .append(" trusted=").append(p.trusted ? 1 : 0)
+                    .append(" join=").append(p.joinRequested ? 1 : 0)
+                    .append(" pairing_out=").append(p.pairingOut ? 1 : 0)
+                    .append(" bt=").append(p.btCapable ? 1 : 0)
+                    .append(" quality=").append(p.quality)
+                    .append(" role=").append(roleName(p.role))
+                    .append(" state=").append(stateName(p.state))
+                    .append(" family=4 ip=").append(p.ip)
+                    .append(" control=").append(p.controlPort)
+                    .append(" audio=").append(p.audioPort)
+                    .append(" latency_us=").append(p.latencyUs)
+                    .append(" name=").append(p.name == null ? "" : p.name)
+                    .append('\n');
+        }
+        rawPeers = rawP.toString();
         if (statusListener != null) {
             statusListener.onStatus(ownInfo, sb.toString(), peers);
         }
@@ -1036,6 +1181,239 @@ public final class EngineRunner implements Runnable {
         return out;
     }
 
+    private static boolean isZeroMac(byte[] ep) {
+        if (ep == null || ep.length < 6) return true;
+        for (int i = 0; i < 6; i++) if (ep[i] != 0) return false;
+        return true;
+    }
+
+    private BluetoothDevice findConnectedAudioDevice() {
+        if (Build.VERSION.SDK_INT >= 31
+                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        BluetoothProfile proxy = a2dpProxy;
+        if (proxy != null) {
+            try {
+                List<BluetoothDevice> devices = proxy.getConnectedDevices();
+                if (devices != null && !devices.isEmpty()) return devices.get(0);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) return null;
+            List<BluetoothDevice> connected = bm.getConnectedDevices(BluetoothProfile.A2DP);
+            if (connected != null && !connected.isEmpty()) return connected.get(0);
+        } catch (Throwable t) {
+            if (!btLookupWarned) {
+                btLookupWarned = true;
+                logger.log(AppLogger.DEBUG, "bt", "connected audio lookup unavailable: " + t);
+            }
+        }
+        return null;
+    }
+
+    private boolean isBtEndpointConnected(byte[] endpoint) {
+        Boolean state = btEndpointConnectionState(endpoint);
+        return Boolean.TRUE.equals(state);
+    }
+
+    /** Returns TRUE connected, FALSE disconnected, null when platform lookup unavailable. */
+    private Boolean btEndpointConnectionState(byte[] endpoint) {
+        if (isZeroMac(endpoint)) return Boolean.FALSE;
+        String want = fmtMac(endpoint);
+        if (Build.VERSION.SDK_INT >= 31
+                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        BluetoothProfile proxy = a2dpProxy;
+        if (proxy != null) {
+            try {
+                List<BluetoothDevice> devices = proxy.getConnectedDevices();
+                if (devices != null) {
+                    for (BluetoothDevice d : devices) {
+                        if (d != null && d.getAddress() != null
+                                && fmtMac(parseMac(d.getAddress())).equalsIgnoreCase(want)) {
+                            return Boolean.TRUE;
+                        }
+                    }
+                    if (pendingBtDevice != null && pendingBtDevice.getAddress() != null
+                            && fmtMac(parseMac(pendingBtDevice.getAddress()))
+                            .equalsIgnoreCase(want)) {
+                        int cs = proxy.getConnectionState(pendingBtDevice);
+                        if (cs == BluetoothProfile.STATE_CONNECTING
+                                || cs == BluetoothProfile.STATE_DISCONNECTING) {
+                            return null;
+                        }
+                    }
+                    return Boolean.FALSE;
+                }
+            } catch (Throwable t) {
+                if (!btLookupWarned) {
+                    btLookupWarned = true;
+                    logger.log(AppLogger.DEBUG, "bt", "A2DP proxy state unavailable: " + t);
+                }
+            }
+        }
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) return Boolean.FALSE;
+            List<BluetoothDevice> connected = bm.getConnectedDevices(BluetoothProfile.A2DP);
+            if (connected == null) return null;
+            for (BluetoothDevice d : connected) {
+                if (d != null && d.getAddress() != null
+                        && fmtMac(parseMac(d.getAddress())).equalsIgnoreCase(want)) {
+                    return Boolean.TRUE;
+                }
+            }
+            return Boolean.FALSE;
+        } catch (Throwable t) {
+            if (!btLookupWarned) {
+                btLookupWarned = true;
+                logger.log(AppLogger.DEBUG, "bt", "connected audio lookup unavailable: " + t);
+            }
+            return null;
+        }
+    }
+
+    private static int rssiToQuality(int rssi) {
+        return Math.max(0, Math.min(100, ((rssi + 90) * 100) / 60));
+    }
+
+    private Integer readBluetoothRssi(BluetoothDevice device) {
+        if (device == null) return null;
+        try {
+            Method m = device.getClass().getMethod("getRssi");
+            Object v = m.invoke(device);
+            int rssi;
+            if (v instanceof Number) rssi = ((Number) v).intValue();
+            else return null;
+            if (rssi >= -110 && rssi <= -1) return rssi;
+        } catch (Throwable t) {
+            if (!btRssiWarned) {
+                btRssiWarned = true;
+                logger.log(AppLogger.DEBUG, "bt",
+                        "device RSSI unavailable; using configured quality: " + t);
+            }
+        }
+        return null;
+    }
+
+    private void queueBtLink(boolean connected, byte[] endpoint, int rssi, int quality) {
+        synchronized (btLinkLock) {
+            pendingBtLinkEndpoint = endpoint == null ? new byte[6] : endpoint.clone();
+            pendingBtLinkRssi = rssi;
+            pendingBtLinkQuality = Math.max(0, Math.min(100, quality));
+            pendingBtLinkState = connected ? 2 : 1;
+        }
+    }
+
+    private void flushPendingBtLink(long nowUs) {
+        int state;
+        byte[] endpoint;
+        int rssi;
+        int quality;
+        synchronized (btLinkLock) {
+            state = pendingBtLinkState;
+            if (state == 0) return;
+            endpoint = pendingBtLinkEndpoint == null ? new byte[6] : pendingBtLinkEndpoint;
+            rssi = pendingBtLinkRssi;
+            quality = pendingBtLinkQuality;
+            pendingBtLinkState = 0;
+            pendingBtLinkEndpoint = null;
+        }
+        boolean connected = state == 2;
+        NativeCore.onBtLink(nativeHandle, connected, endpoint, rssi, quality, nowUs);
+        lastBtLinkConnected = connected;
+        lastBtLinkRssi = rssi;
+        lastBtLinkQuality = quality;
+        btDisconnectProbes = 0;
+        logger.log(AppLogger.INFO, "bt", "link state=" + connected
+                + " rssi=" + rssi + " quality=" + quality
+                + " endpoint=" + fmtMac(endpoint));
+    }
+
+    private void probeBluetoothLink(long nowUs) {
+        if (!config.btCapable || isZeroMac(config.btEndpoint)) return;
+        if (nowUs - lastBtProbeUs < 2_000_000L) return;
+        lastBtProbeUs = nowUs;
+        Boolean state = btEndpointConnectionState(config.btEndpoint);
+        if (state == null) return;
+        boolean connected = state;
+        if (!connected && lastBtLinkConnected) {
+            btDisconnectProbes++;
+            if (btDisconnectProbes < 3) return;
+        }
+        if (connected) btDisconnectProbes = 0;
+        BluetoothDevice dev = null;
+        if (connected) {
+            BluetoothDevice current = findConnectedAudioDevice();
+            if (current != null && current.getAddress() != null
+                    && fmtMac(parseMac(current.getAddress()))
+                    .equalsIgnoreCase(fmtMac(config.btEndpoint))) {
+                dev = current;
+            }
+        }
+        int rssi = -100;
+        int quality = 0;
+        if (connected) {
+            Integer measured = readBluetoothRssi(dev);
+            if (measured != null) {
+                rssi = measured;
+                quality = rssiToQuality(measured);
+            } else {
+                rssi = -50;
+                quality = config.btQuality;
+            }
+        }
+        if (connected != lastBtLinkConnected || rssi != lastBtLinkRssi
+                || quality != lastBtLinkQuality) {
+            NativeCore.onBtLink(nativeHandle, connected, config.btEndpoint,
+                    rssi, quality, nowUs);
+            boolean changed = connected != lastBtLinkConnected;
+            lastBtLinkConnected = connected;
+            lastBtLinkRssi = rssi;
+            lastBtLinkQuality = quality;
+            logger.log(changed ? AppLogger.INFO : AppLogger.DEBUG, "bt",
+                    "probe connected=" + connected + " rssi=" + rssi
+                    + " quality=" + quality);
+        }
+    }
+
+    private String resolveBluetoothName(byte[] endpoint) {
+        if (Build.VERSION.SDK_INT >= 31
+                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null) return null;
+            String name = adapter.getRemoteDevice(fmtMac(endpoint)).getName();
+            return name == null || name.trim().isEmpty() ? null : name.trim();
+        } catch (Throwable t) {
+            logger.log(AppLogger.WARN, "bt", "resolve name failed: " + t);
+            return null;
+        }
+    }
+
+    private void flushPendingBtInfo() {
+        byte[] endpoint = pendingBtNameEndpoint;
+        String name = pendingBtName;
+        if (endpoint == null || name == null) return;
+        pendingBtNameEndpoint = null;
+        pendingBtName = null;
+        int rc = NativeCore.setBtDeviceInfo(nativeHandle, endpoint, name);
+        logger.log(rc == 0 ? AppLogger.INFO : AppLogger.WARN,
+                "bt", "shared device name=" + name + " rc=" + rc);
+    }
+
     private void connectBluetooth(byte[] endpoint) {
         String mac = fmtMac(endpoint);
         logger.log(AppLogger.INFO, "bt", "connect request " + mac);
@@ -1052,9 +1430,19 @@ public final class EngineRunner implements Runnable {
             return;
         }
         try {
+            config.btEndpoint = endpoint.clone();
             BluetoothDevice device = adapter.getRemoteDevice(mac);
             pendingBtDevice = device;
             pendingBtMac = mac;
+            try {
+                String name = device.getName();
+                if (name != null && !name.trim().isEmpty()) {
+                    pendingBtNameEndpoint = endpoint.clone();
+                    pendingBtName = name.trim();
+                }
+            } catch (Throwable t) {
+                logger.log(AppLogger.WARN, "bt", "device name lookup failed: " + t);
+            }
             adapter.getProfileProxy(context, new BluetoothProfile.ServiceListener() {
                 @Override
                 public void onServiceConnected(int profile, BluetoothProfile proxy) {
@@ -1064,6 +1452,13 @@ public final class EngineRunner implements Runnable {
                         Method connect = proxy.getClass().getMethod("connect", BluetoothDevice.class);
                         Object r = connect.invoke(proxy, device);
                         logger.log(AppLogger.INFO, "bt", "A2DP connect result=" + r);
+                        if (Boolean.TRUE.equals(r)) {
+                            Integer measured = readBluetoothRssi(device);
+                            int rssi = measured != null ? measured : -50;
+                            int quality = measured != null
+                                    ? rssiToQuality(measured) : config.btQuality;
+                            queueBtLink(true, endpoint, rssi, quality);
+                        }
                     } catch (Throwable t) {
                         logger.log(AppLogger.WARN, "bt", "A2DP connect failed: " + t);
                     }
@@ -1081,7 +1476,9 @@ public final class EngineRunner implements Runnable {
 
     private void disconnectBluetooth() {
         logger.log(AppLogger.INFO, "bt", "disconnect request " + pendingBtMac);
+        byte[] ep = parseMac(pendingBtMac);
         if (a2dpProxy == null || pendingBtDevice == null) {
+            queueBtLink(false, ep, -100, 0);
             return;
         }
         if (Build.VERSION.SDK_INT >= 31
@@ -1094,6 +1491,7 @@ public final class EngineRunner implements Runnable {
             Method disconnect = a2dpProxy.getClass().getMethod("disconnect", BluetoothDevice.class);
             Object r = disconnect.invoke(a2dpProxy, pendingBtDevice);
             logger.log(AppLogger.INFO, "bt", "A2DP disconnect result=" + r);
+            queueBtLink(false, ep, -100, 0);
         } catch (Throwable t) {
             logger.log(AppLogger.WARN, "bt", "A2DP disconnect failed: " + t);
         }

@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#121721"
+    android:fillViewport="true">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView style="@style/SectionHeader" android:text="BEHAVIOR" android:layout_marginTop="0dp" />
+        <CheckBox
+            android:id="@+id/checkAutoStart"
+            style="@style/CheckRow"
+            android:text="Start engine when app opens" />
+
+        <TextView style="@style/SectionHeader" android:text="GENERAL" />
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Device ID" />
+            <EditText android:id="@+id/editDeviceId" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Control port" />
+            <EditText android:id="@+id/editControlPort" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Audio port" />
+            <EditText android:id="@+id/editAudioPort" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+
+        <TextView style="@style/SectionHeader" android:text="BLUETOOTH" />
+        <CheckBox
+            android:id="@+id/checkBtCapable"
+            style="@style/CheckRow"
+            android:text="Bluetooth capable" />
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="BT endpoint" />
+            <EditText android:id="@+id/editBtEndpoint" style="@style/Field" android:hint="Auto-detected if empty" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Fallback quality" />
+            <EditText android:id="@+id/editBtQuality" style="@style/Field" android:inputType="number" android:hint="0-100 when RSSI unavailable" />
+        </LinearLayout>
+
+        <TextView style="@style/SectionHeader" android:text="NETWORK" />
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Peer seeds" />
+            <EditText android:id="@+id/editPeerSeeds" style="@style/Field" android:hint="192.168.1.10:47100" android:inputType="textNoSuggestions" />
+        </LinearLayout>
+
+        <TextView style="@style/SectionHeader" android:text="ELECTION" />
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Heartbeat ms" />
+            <EditText android:id="@+id/editHeartbeat" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Peer timeout ms" />
+            <EditText android:id="@+id/editPeerTimeout" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Switch margin %" />
+            <EditText android:id="@+id/editMargin" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Dwell ms" />
+            <EditText android:id="@+id/editDwell" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Cooldown ms" />
+            <EditText android:id="@+id/editCooldown" style="@style/Field" android:inputType="number" />
+        </LinearLayout>
+
+        <TextView style="@style/SectionHeader" android:text="AUDIO &amp; LOGS" />
+        <CheckBox
+            android:id="@+id/checkCaptureMic"
+            style="@style/CheckRow"
+            android:text="Capture microphone" />
+        <CheckBox
+            android:id="@+id/checkPlayback"
+            style="@style/CheckRow"
+            android:text="Playback audio" />
+        <LinearLayout style="@style/Row">
+            <TextView style="@style/Label" android:text="Log level" />
+            <Spinner android:id="@+id/spinnerLogLevel" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:background="@drawable/bg_input" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>
