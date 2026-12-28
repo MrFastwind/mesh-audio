@@ -184,6 +184,17 @@ GitHub Actions workflows:
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`;
   without them workflow attaches a debug-signed installable APK.
 
+## Filing issues and CI policy
+
+Use the structured GitHub issue forms (`.github/ISSUE_TEMPLATE/`):
+bug report, feature request, or setup/usage help. Include platform, version,
+device role, and relevant logs.
+
+Non-code changes (README/docs, issue templates, AGENTS.md, license/disclaimer)
+are skipped by CI via `paths-ignore`; include `[skip ci]` in commit messages for
+docs/issue-only updates. Code, workflow, packaging, and dependency changes run
+CI normally.
+
 ## Docs
 
 - `docs/api.md` - Local Manager C ABI

@@ -1,0 +1,55 @@
+name: Setup / usage help
+description: Ask for help installing, configuring, or connecting MeshAudio
+title: "[Help]: "
+labels: ["question"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: MeshAudio version / commit
+      placeholder: v0.1.0 / 3af4578
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - Linux
+        - Android
+        - Windows
+        - Multiple devices
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Describe setup goal and where you are stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Current setup and config
+      description: Commands/flags, env config (`MESH_AUDIO_ARGS`), service status, routing mode, firewall state, paired devices.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (optional)
+      description: Linux `~/.local/state/mesh-audio/mesh-audio.log`; Android `Share log`; Windows `%LOCALAPPDATA%\MeshAudio\mesh-audio.log`.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I read README setup and platform notes.
+          required: true
+        - label: I removed secrets and personal data from logs.
+          required: true

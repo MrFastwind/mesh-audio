@@ -1,0 +1,50 @@
+name: Feature request
+description: Suggest an improvement for MeshAudio
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem first, then the proposed behaviour. Mention which platforms are in scope.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform scope
+      multiple: true
+      options:
+        - Linux
+        - Android
+        - Windows
+        - Core / protocol
+        - Packaging / installer / docs
+        - All platforms
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What workflow is difficult or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Desired behaviour, UI/CLI changes, or configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Screenshots, logs, related issues.
+    validations:
+      required: false

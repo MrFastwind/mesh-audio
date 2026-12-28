@@ -67,6 +67,11 @@ Freeze API, protocol, and packet contracts before implementation. Update the rel
 - `assets/branding/` - MeshAudio icon sources (SVG + PNG).
 - `LICENSE`, `DISCLAIMER.md` - AGPL-3.0-or-later license and liability disclaimer.
 
+## Issues and CI policy
+
+- File user issues with structured GitHub issue forms in `.github/ISSUE_TEMPLATE/` (bug, feature, setup help); include platform/version/device role/logs.
+- Skip CI for non-code-only changes: use `[skip ci]` in commit messages. `.github/workflows/ci.yml` ignores docs/README/AGENTS/LICENSE/DISCLAIMER/issue-template/branding-only paths.
+
 ## Build and test
 
 ```sh

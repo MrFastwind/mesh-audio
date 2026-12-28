@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Releases and downloads
+    url: https://github.com/MrFastwind/mesh-audio/releases
+    about: Download Linux, Android, and Windows release packages and read release notes.
+  - name: Setup and platform documentation
+    url: https://github.com/MrFastwind/mesh-audio#readme
+    about: Build, install, firewall, audio routing, and platform requirements.
