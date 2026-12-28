@@ -172,6 +172,18 @@ Bluetooth, Network, Election, Audio & Logs, About) plus Share log. Engine runs i
 foreground `MeshAudioService` with notification controls (Pause/Resume, Next,
 Prev, Promote), wake/Wi-Fi locks, and logs to rotating app log + logcat `MeshAudio`.
 
+## Release automation
+
+GitHub Actions workflows:
+- `.github/workflows/ci.yml` runs on `main` pushes/PRs: Linux test/build,
+  Android APK build, Windows build.
+- `.github/workflows/release.yml` runs on tags `v*` or manual dispatch: builds
+  Linux `.tar.gz`, Android APK, Windows `.zip`, and publishes a GitHub Release.
+- Linux package: `make package-linux`.
+- Android signing optional GitHub secrets: `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`;
+  without them workflow attaches a debug-signed installable APK.
+
 ## Docs
 
 - `docs/api.md` - Local Manager C ABI

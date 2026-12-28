@@ -43,6 +43,8 @@ DOC_DIR ?= $(PREFIX)/share/doc/mesh-audio
 ENABLE_SERVICE ?= 1
 SYSTEMCTL_USER_OK := $(shell command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 && echo 1 || echo 0)
 
+LINUX_PACKAGE ?= $(ROOT)/dist/MeshAudio-linux-x86_64.tar.gz
+LINUX_STAGE ?= $(ROOT)/dist/MeshAudio-linux-x86_64
 WINDOWS_TARGET ?= x86_64-pc-windows-msvc
 WINDOWS_OUT := $(ROOT)/target/$(WINDOWS_TARGET)/release
 WINDOWS_STAGE ?= $(ROOT)/dist/MeshAudio-windows-x86_64
@@ -50,7 +52,7 @@ WINDOWS_ZIP ?= $(ROOT)/dist/MeshAudio-windows-x86_64.zip
 export ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME
 export PATH := $(if $(JAVA_HOME),$(JAVA_HOME)/bin:)$(PATH)
 
-.PHONY: all build build-daemon build-ui build-linux build-android android-native \
+.PHONY: all build build-daemon build-ui build-linux build-android android-native package-linux \
 	build-windows package-windows windows-check clean-windows \
 	install install-linux install-gui install-daemon install-docs install-android \
 	uninstall uninstall-linux uninstall-gui uninstall-daemon uninstall-android \
@@ -65,6 +67,7 @@ help:
 		'Targets:' \
 		'  make build                 build Linux daemon + GTK UI + Android debug APK' \
 		'  make build-linux           build Linux daemon and mesh-audio-ui' \
+		'  make package-linux         build dist/MeshAudio-linux-x86_64.tar.gz' \
 		'  make build-android         cross-build Rust core, JNI lib, and APK' \
 		'  make build-windows         build Windows daemon + browser UI launcher' \
 		'  make package-windows       build Windows zip package with PowerShell installer' \
@@ -95,6 +98,10 @@ help:
 build: build-linux build-android
 
 build-linux: build-daemon build-ui
+
+package-linux: build-linux
+	python3 "$(ROOT)/scripts/package-linux.py" "$(ROOT)" "$(LINUX_STAGE)" "$(LINUX_PACKAGE)"
+	@echo "Packaged $(LINUX_PACKAGE)"
 
 build-daemon:
 	$(CARGO) build --release -p mesh-audio-linux
