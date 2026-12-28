@@ -1,0 +1,38 @@
+flowchart LR
+    subgraph D1["Device 1 - BT capable"]
+        M1["Local Manager"]
+        GW1["Gateway role - active"]
+        BT1["Bluetooth stack"]
+        M1 --> GW1 --> BT1
+    end
+
+    subgraph D2["Device 2 - BT capable"]
+        M2["Local Manager"]
+        GW2["Gateway role - standby target"]
+        BT2["Bluetooth stack"]
+        M2 --> GW2 --> BT2
+    end
+
+    subgraph D3["Device 3 - no BT"]
+        M3["Local Manager"]
+    end
+
+    BTDEV[("Bluetooth audio device")]
+
+    M1 <-->|"heartbeat + control + election"| M2
+    M1 <-->|"heartbeat + control + election"| M3
+    M2 <-->|"heartbeat + control + election"| M3
+
+    BT1 <-->|"active BT audio link"| BTDEV
+    BT2 <-.->|"reconnect after handoff"| BTDEV
+
+    GW1 <-.->|"gateway role switch<br/>BT quality score only"| GW2
+
+    M1 <-->|"discovery on start/search<br/>join request + accept gossip"| M2
+    M1 <-->|"discovery on start/search<br/>join request + accept gossip"| M3
+    M2 <-->|"discovery on start/search<br/>join request + accept gossip"| M3
+
+    M2 -->|"local PCM over TCP to active gateway"| GW1
+    M3 -->|"local PCM over TCP to active gateway"| GW1
+    M1 -.->|"LOCAL PCM to mixer if Device 2 becomes gateway"| GW2
+    M3 -.->|"LOCAL PCM to mixer if Device 2 becomes gateway"| GW2

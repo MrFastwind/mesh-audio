@@ -1,0 +1,6 @@
+railroad-ebnf-beta
+title "EBT1 packet"
+
+packet = header payload ;
+header = "EBT1" version type flags header_len payload_len reserved sender_id destination_id epoch sequence timestamp ;
+payload = hello | heartbeat | gateway_claim | gateway_stepdown | audio | ack | join_request | member_admit | membership ;

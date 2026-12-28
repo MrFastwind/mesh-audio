@@ -1,0 +1,39 @@
+sequenceDiagram
+    participant D1 as Device 1 Local Manager
+    participant D2 as Device 2 Local Manager
+    participant D3 as Device 3 Local Manager
+    participant BT as Bluetooth device
+
+    rect rgb(225, 245, 225)
+        Note over D1,D3: Discovery only on startup or explicit search
+        D1->>D2: HELLO broadcast/search
+        D2->>D1: HELLO reply (unicast)
+        D3->>D1: JOIN_REQUEST (pending trust)
+        Note over D1,D3: Accept on one member; MEMBER_ADMIT + MEMBERSHIP gossip to group
+    end
+
+    loop Heartbeat and control plane (known peers only)
+        D1->>D2: heartbeat + BT quality + role + epoch
+        D2->>D1: heartbeat + BT quality + role + epoch
+        D1->>D3: heartbeat + BT quality + role + epoch
+        D3->>D1: heartbeat + BT quality + role + epoch
+    end
+
+    Note over D1,D3: Election uses trusted membership, BT quality, and liveness
+
+    rect rgb(230, 240, 255)
+        Note over D1,BT: Data plane - Device 1 is active gateway
+        D2->>D1: TCP audio stream: PCM + sequence + timestamp
+        D3->>D1: TCP audio stream: PCM + sequence + timestamp
+        D1->>D1: local capture + remote jitter -> mix
+        D1->>BT: Bluetooth audio stream
+    end
+
+    Note over D1,D2: Better gateway candidate or heartbeat timeout detected
+    D2->>D1: election + role handoff
+    D1->>D2: gateway state handoff
+    D2->>BT: reconnect Bluetooth link
+    Note over D2,BT: Device 2 becomes active gateway
+    D1->>D2: TCP local PCM stream
+    D3->>D2: TCP local PCM stream
+    D2->>BT: Bluetooth audio stream

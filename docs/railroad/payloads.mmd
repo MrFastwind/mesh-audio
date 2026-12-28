@@ -1,0 +1,16 @@
+railroad-ebnf-beta
+title "EBT1 payloads"
+
+hello = "HELLO" version_min version_max bt_capable control_port audio_port name_len name_utf8 ;
+heartbeat = "HEARTBEAT" state role bt_link_quality_pct loss_pct jitter_ms location_age_ms location_x_cm location_y_cm location_z_cm bt_rssi_dbm reserved ;
+gateway_claim = "GATEWAY_CLAIM" bt_endpoint reason reserved ;
+gateway_stepdown = "GATEWAY_STEPDOWN" reason reserved reserved ;
+ack = "ACK" acked_type status acked_sequence reserved ;
+join_request = ;
+member_admit = "MEMBER_ADMIT" device_id ;
+membership = "MEMBERSHIP" member_count { device_id } ;
+member_remove = "MEMBER_REMOVE" device_id ;
+pair_request = "PAIR_REQUEST" session_id ;
+pair_accept = "PAIR_ACCEPT" session_id ;
+pair_reject = "PAIR_REJECT" session_id ;
+pair_confirm = "PAIR_CONFIRM" session_id ;

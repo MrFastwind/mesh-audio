@@ -1,0 +1,29 @@
+stateDiagram-v2
+    [*] --> Down
+
+    state "DOWN" as Down
+    state "STARTING<br/>discover peers<br/>enumerate BT endpoints<br/>elect gateway" as Starting
+    state "UP<br/>gateway routes audio streams" as Up
+    state "DEGRADED<br/>keep current route<br/>monitor BT quality" as Degraded
+    state "MIGRATING<br/>prepare target gateway<br/>reroute streams" as Migrating
+    state "DRAINING<br/>stop new streams<br/>flush buffers<br/>failover or release links" as Draining
+    state "FAILED<br/>no eligible gateway<br/>or reroute failed" as Failed
+
+    Down --> Starting: system up / boot
+    Starting --> Up: gateway elected / routes active
+    Starting --> Failed: no eligible gateway
+
+    Up --> Degraded: BT quality drops below warning threshold
+    Degraded --> Up: BT quality recovers
+    Degraded --> Migrating: BT quality below failover threshold / sustained
+
+    Up --> Migrating: BT endpoint device changed / better gateway elected
+    Migrating --> Up: target gateway ready / streams rerouted
+    Migrating --> Failed: target unreachable / reroute failed
+
+    Up --> Draining: system down
+    Degraded --> Draining: system down
+    Migrating --> Draining: system down
+    Failed --> Draining: system down
+    Draining --> Down: streams stopped / resources released
+    Failed --> Down: reset

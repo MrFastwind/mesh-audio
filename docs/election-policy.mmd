@@ -1,0 +1,18 @@
+flowchart TD
+    E["Evaluation tick or event"] --> H{"Incumbent gateway healthy?<br/>heartbeat fresh<br/>BT link up<br/>endpoint unchanged"}
+
+    H -->|"No - hard fail"| F["Elect best eligible immediately<br/>bypass dwell and cooldown"]
+    H -->|"Yes"| MH{"Manual gateway hold<br/>still eligible?"}
+    MH -->|"Yes"| K["Keep current gateway"]
+    MH -->|"No"| S["Update smoothed scores<br/>BT link quality only"]
+
+    S --> C{"Challenger score exceeds<br/>incumbent by switch margin?"}
+    C -->|"No"| K["Keep current gateway"]
+    C -->|"Yes"| D{"Condition held for<br/>dwell window?"}
+    D -->|"No"| K
+    D -->|"Yes"| CD{"Cooldown since<br/>last switch elapsed?"}
+    CD -->|"No"| K
+    CD -->|"Yes"| M["Switch gateway<br/>increment epoch<br/>reroute streams + reconnect BT"]
+
+    F --> M
+    M --> K

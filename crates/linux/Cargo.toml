@@ -1,0 +1,7 @@
+[package]
+name = "edge-bt-linux"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+edge-bt-core = { path = "../core" }

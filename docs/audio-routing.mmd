@@ -1,0 +1,7 @@
+flowchart LR
+    A[Peer A] --> G[Gateway]
+    B[Peer B] --> G
+    G --> OUT[Audio output]
+    UI[Routing toggle] -->|AUDIO_ROUTE| G
+    G -->|relay| A
+    G -->|relay| B
