@@ -135,8 +135,9 @@ If `ACK_REQ` is set on `GATEWAY_CLAIM`, each peer answers with `ACK` echoing `se
 
 ### Audio frames and sources
 
-- One-way audio only; microphones are not used by the current pipeline.
-- Every device exposes local application audio input. Non-gateway devices stream local PCM to the active gateway over TCP.
+- One-way audio only: sources stream PCM to the gateway; the gateway renders the mixed program locally.
+- Every device exposes local audio input. Non-gateway devices stream local PCM to the active gateway over TCP.
+- Platform capture: Linux captures system/application output; Windows captures WASAPI loopback; Android captures microphone, or on API 29+ captures app media via `MediaProjection` + `AudioPlaybackCapture` (best effort, same profile, capturable usages only) and mutes local `STREAM_MUSIC` while streaming from a non-gateway source.
 - Gateway local capture does not go over the network. It enters the gateway mixer directly with remote sender streams.
 - Non-gateway devices do not render local or remote audio locally.
 - Source captures PCM in `PCM_S16LE`, fixed configured rate and mono/stereo channel count. Sender stream header `sequence` increments per chunk. Header `timestamp` is source sample time modulo 2^32.
@@ -144,7 +145,7 @@ If `ACK_REQ` is set on `GATEWAY_CLAIM`, each peer answers with `ACK` echoing `se
 - TCP provides reliable byte transport. Sequence gaps indicate local queue drops or reconnect; sender queues are bounded and drop oldest audio under backpressure.
 - Gateway accepts audio only from trusted senders for the current epoch. Old-epoch streams are rejected and connections close on handoff.
 - Gateway keeps per-source jitter queues with `JITTER_TARGET_MS` delay, caps queued chunks per source, and mixes local capture plus remote sources sample-wise with saturation.
-- Mixed program goes to gateway Bluetooth output and the gateway local listening endpoint.
+- Mixed program goes to the gateway playback output (connected Bluetooth sink, falling back to the physical/default output) and the gateway virtual source endpoint. On Linux the gateway playback is a normal PipeWire application stream; the virtual output source is reserved for mic/program routing.
 - On gateway/epoch change, stale jitter queues and playback queues are flushed before the new program starts.
 
 ### Adaptive quality

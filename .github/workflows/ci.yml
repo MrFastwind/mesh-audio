@@ -20,6 +20,10 @@ on:
       - 'DISCLAIMER.md'
       - 'assets/branding/**'
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -28,41 +32,78 @@ jobs:
       - name: Install Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libpipewire-0.3-dev libwebkitgtk-6.0-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - run: make test
-      - run: make build-linux
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libpipewire-0.3-dev libwebkitgtk-6.0-dev \
+            curl ca-certificates
+      - name: Install Rust
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          . "$HOME/.cargo/env"
+          rustup target add x86_64-unknown-linux-gnu
+      - name: Test and build Linux
+        run: |
+          . "$HOME/.cargo/env"
+          make test
+          make build-linux
 
   android:
     runs-on: ubuntu-24.04
     env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.14206865
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_NDK_HOME: /opt/android-sdk/ndk/29.0.14206865
       ANDROID_API_LEVEL: "26"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Install Android build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            openjdk-21-jdk-headless unzip curl ca-certificates
+      - name: Install Rust
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          . "$HOME/.cargo/env"
+          rustup target add aarch64-linux-android x86_64-linux-android
       - name: Install Android SDK components
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "platform-tools"
-      - run: make build-android
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          scripts/setup-android-sdk.sh
+      - name: Build Android APK
+        run: |
+          . "$HOME/.cargo/env"
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          make build-android
 
   windows:
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - run: cargo check -p mesh-audio-windows --target x86_64-pc-windows-msvc
-      - shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+      - name: Install Windows cross-build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm curl ca-certificates
+      - name: Install Rust
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          . "$HOME/.cargo/env"
+          rustup target add x86_64-pc-windows-msvc
+      - name: Install cargo-xwin
+        run: |
+          . "$HOME/.cargo/env"
+          cargo install cargo-xwin --locked
+      - name: Check and build Windows
+        run: |
+          . "$HOME/.cargo/env"
+          make windows-check
+          make build-windows WINDOWS_CROSS=1

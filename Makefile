@@ -46,6 +46,12 @@ SYSTEMCTL_USER_OK := $(shell command -v systemctl >/dev/null 2>&1 && systemctl -
 LINUX_PACKAGE ?= $(ROOT)/dist/MeshAudio-linux-x86_64.tar.gz
 LINUX_STAGE ?= $(ROOT)/dist/MeshAudio-linux-x86_64
 WINDOWS_TARGET ?= x86_64-pc-windows-msvc
+WINDOWS_CROSS ?= 0
+ifeq ($(WINDOWS_CROSS),1)
+WINDOWS_CARGO := $(CARGO) xwin
+else
+WINDOWS_CARGO := $(CARGO)
+endif
 WINDOWS_OUT := $(ROOT)/target/$(WINDOWS_TARGET)/release
 WINDOWS_STAGE ?= $(ROOT)/dist/MeshAudio-windows-x86_64
 WINDOWS_ZIP ?= $(ROOT)/dist/MeshAudio-windows-x86_64.zip
@@ -155,7 +161,7 @@ build-android: android-native
 	cd "$(ANDROID_DIR)" && ./gradlew $(GRADLE_TASK) --no-daemon
 
 build-windows:
-	$(CARGO) build --release -p mesh-audio-windows --target $(WINDOWS_TARGET)
+	$(WINDOWS_CARGO) build --release -p mesh-audio-windows --target $(WINDOWS_TARGET)
 
 windows-check:
 	$(CARGO) check -p mesh-audio-windows --target $(WINDOWS_TARGET)

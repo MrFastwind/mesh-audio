@@ -39,6 +39,10 @@ make clean            # remove cargo target + Gradle/jniLibs outputs
 make windows-check    # cargo check mesh-audio-windows for Windows target
 make build-windows    # build mesh-audio-windows.exe + mesh-audio-ui.exe (needs Windows target linker)
 make package-windows  # build dist/MeshAudio-windows-x86_64.zip with packaging/windows/*
+# Linux cross-build of Windows MSVC release:
+cargo install cargo-xwin --locked
+make windows-check
+make package-windows WINDOWS_CROSS=1
 ```
 
 Windows crate: `crates/windows` (`mesh-audio-windows` + `mesh-audio-ui`).
@@ -75,6 +79,21 @@ Rust Android targets:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
+```
+
+CI/Gitea runners can provision the Android SDK/NDK with:
+
+```sh
+ANDROID_HOME=/opt/android-sdk scripts/setup-android-sdk.sh
+```
+
+Windows release CI uses Ubuntu 24.04 + `cargo-xwin`:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install cargo-xwin --locked
+make windows-check
+make build-windows WINDOWS_CROSS=1
 ```
 
 ## Android testing without debugger

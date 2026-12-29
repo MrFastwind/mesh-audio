@@ -6,17 +6,24 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.view.KeyEvent;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -81,16 +88,20 @@ public final class EngineRunner implements Runnable {
         public int cooldownMs = 30000;
         public String peerSeeds = "";
         public boolean captureMic = false;
+        public boolean captureAppAudio = false;
         public boolean playback = true;
         public int logLevel = AppLogger.DEBUG;
     }
 
     private static final int SAMPLE_RATE = 48000;
     private static final int CAPTURE_CHANNELS = 1;
+    private static final int APP_CAPTURE_CHANNELS = 2;
 
     private final Context context;
     private final Config config;
     private final StatusListener statusListener;
+    private final int projectionResultCode;
+    private final Intent projectionData;
     private final AppLogger logger;
     private final List<InetSocketAddress> seeds = new ArrayList<>();
     private final ConcurrentLinkedQueue<PcmChunk> captureQueue = new ConcurrentLinkedQueue<>();
@@ -116,6 +127,7 @@ public final class EngineRunner implements Runnable {
     private volatile int pipelineState = 0;
     private volatile int pipelineRole = 0;
     private volatile int pipelineEpoch = 0;
+    private volatile int pipelineGatewayId = 0;
     private volatile int routingMode = 0;
     private volatile String rawStatus = "";
     private volatile String rawPeers = "";
@@ -149,6 +161,11 @@ public final class EngineRunner implements Runnable {
     private AudioRecord audioRecord;
     private Thread captureThread;
     private volatile boolean capturing = false;
+    private boolean captureIsAppAudio = false;
+    private MediaProjection mediaProjection;
+    private boolean projectionStopped = false;
+    private boolean localAudioMuted = false;
+    private int savedMusicVolume = -1;
     private WifiManager.MulticastLock multicastLock;
 
     private static final class PcmChunk {
@@ -206,9 +223,16 @@ public final class EngineRunner implements Runnable {
     }
 
     public EngineRunner(Context context, Config config, StatusListener listener) {
+        this(context, config, listener, 0, null);
+    }
+
+    public EngineRunner(Context context, Config config, StatusListener listener,
+                        int projectionResultCode, Intent projectionData) {
         this.context = context.getApplicationContext();
         this.config = config;
         this.statusListener = listener;
+        this.projectionResultCode = projectionResultCode;
+        this.projectionData = projectionData;
         this.logger = AppLogger.get();
         this.prefs = context.getSharedPreferences("mesh_audio", Context.MODE_PRIVATE);
         Set<String> stored = prefs.getStringSet("pairedDevices", null);
@@ -302,6 +326,14 @@ public final class EngineRunner implements Runnable {
         }
     }
 
+    private String audioSourceName() {
+        if (capturing && captureIsAppAudio) return "APP_MEDIA";
+        if (capturing) return "MIC";
+        if (config.captureAppAudio) return "APP_MEDIA_IDLE";
+        if (config.captureMic) return "MIC_IDLE";
+        return "NONE";
+    }
+
     public void unpairPeer(int deviceId) {
         commands.add(new int[]{5, deviceId});
     }
@@ -376,10 +408,11 @@ public final class EngineRunner implements Runnable {
             }
         }
         logger.log(AppLogger.INFO, "main", String.format(Locale.US,
-                "starting android engine device_id=%d control_port=%d audio_port=%d bt_capable=%s bt_endpoint=%s bt_quality=%d seeds=%d pair_count=%d capture=%s playback=%s",
+                "starting android engine device_id=%d control_port=%d audio_port=%d bt_capable=%s bt_endpoint=%s bt_quality=%d seeds=%d pair_count=%d capture_mic=%s capture_app_audio=%s playback=%s",
                 config.deviceId, config.controlPort, config.audioPort, config.btCapable,
                 fmtMac(config.btEndpoint), config.btQuality, seeds.size(),
-                pairedDevices.size(), config.captureMic, config.playback));
+                pairedDevices.size(), config.captureMic, config.captureAppAudio,
+                config.playback));
         try {
             openSockets();
             nativeHandle = NativeCore.create(
@@ -426,6 +459,7 @@ public final class EngineRunner implements Runnable {
                         public void onAudioRouteChanged(int state, int role,
                                 int gatewayId, int epoch, int mode) {
                             routingMode = mode;
+                            pipelineGatewayId = gatewayId;
                             logger.log(AppLogger.INFO, "audio",
                                     "routing=" + routingModeName(mode)
                                     + " gateway=" + gatewayId + " epoch=" + epoch);
@@ -710,8 +744,18 @@ public final class EngineRunner implements Runnable {
         pipelineEpoch = epoch;
         boolean captureActive = routingMode != 2
                 && (state == 1 || state == 2 || state == 3 || state == 4);
-        if (config.captureMic && captureActive) {
-            if (!capturing) startCapture();
+        if (config.captureAppAudio) {
+            boolean appCaptureActive = routingMode != 2
+                    && role != 2
+                    && pipelineGatewayId != 0
+                    && (state == 2 || state == 3 || state == 4);
+            if (appCaptureActive && !capturing) {
+                startAppAudioCapture();
+            } else if (!appCaptureActive && capturing) {
+                stopCapture();
+            }
+        } else if (config.captureMic && captureActive) {
+            if (!capturing) startMicCapture();
         } else if (capturing) {
             stopCapture();
         }
@@ -722,7 +766,11 @@ public final class EngineRunner implements Runnable {
         }
         logger.log(AppLogger.INFO, "audio", "pipeline state=" + stateName(state)
                 + " role=" + roleName(role) + " epoch=" + epoch
-                + " capture=" + capturing + " output=" + outputActive);
+                + " gateway=" + pipelineGatewayId
+                + " capture=" + capturing
+                + (captureIsAppAudio ? "(app-media)" : "")
+                + " muted=" + localAudioMuted
+                + " output=" + outputActive);
     }
 
     private boolean outputActive() {
@@ -935,6 +983,12 @@ public final class EngineRunner implements Runnable {
                     logger.log(rc == 0 ? AppLogger.INFO : AppLogger.WARN,
                             "election", "promote peer=" + id + " rc=" + rc);
                     break;
+                case 9:
+                    if (capturing) stopCapture();
+                    releaseMediaProjection();
+                    logger.log(AppLogger.INFO, "audio",
+                            "media capture session closed");
+                    break;
                 default:
                     break;
             }
@@ -1132,6 +1186,8 @@ public final class EngineRunner implements Runnable {
                 .append("ELIGIBLE ").append(routingMode != 2 ? 1 : 0).append('\n')
                 .append("AUDIO_ROUTING ").append(routingMode != 2 ? 1 : 0).append('\n')
                 .append("AUDIO_MODE ").append(routingModeName(routingMode)).append('\n')
+                .append("AUDIO_SOURCE ").append(audioSourceName()).append('\n')
+                .append("AUDIO_MUTED ").append(localAudioMuted ? 1 : 0).append('\n')
                 .append("DEVICE_ID ").append(config.deviceId).append('\n')
                 .append("HOSTNAME ").append(DeviceIdentity.hostname(context)).append('\n')
                 .append("CONTROL_PORT ").append(config.controlPort).append('\n')
@@ -1624,7 +1680,7 @@ public final class EngineRunner implements Runnable {
         playbackQueue.clear();
     }
 
-    private void startCapture() {
+    private void startMicCapture() {
         if (Build.VERSION.SDK_INT >= 23
                 && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -1635,57 +1691,299 @@ public final class EngineRunner implements Runnable {
             int min = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             int buffer = Math.max(min, SAMPLE_RATE / 5);
-            audioRecord = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
+            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, buffer);
-            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
-                logger.log(AppLogger.ERROR, "audio", "AudioRecord init failed");
-                audioRecord.release();
-                audioRecord = null;
-                return;
+            if (!startCaptureRecord(record, CAPTURE_CHANNELS, "mic", false)) {
+                record.release();
             }
-            audioRecord.startRecording();
-            capturing = true;
-            captureThread = new Thread(() -> {
-                short[] buf = new short[SAMPLE_RATE / 100];
-                while (capturing) {
-                    int n = audioRecord.read(buf, 0, buf.length);
-                    if (n > 0) {
-                        short[] copy = Arrays.copyOf(buf, n);
-                        captureQueue.add(new PcmChunk(copy, n, CAPTURE_CHANNELS,
-                                SAMPLE_RATE, nowUs()));
-                    } else if (n < 0) {
-                        logger.log(AppLogger.WARN, "audio", "AudioRecord read error=" + n);
-                        break;
-                    }
-                }
-            }, "mesh-audio-capture");
-            captureThread.start();
-            logger.log(AppLogger.INFO, "audio", "capture started source=mic rate="
-                    + SAMPLE_RATE + " channels=" + CAPTURE_CHANNELS);
         } catch (Throwable t) {
             logger.log(AppLogger.ERROR, "audio", "capture start failed: " + t);
         }
     }
 
+    private void startAppAudioCapture() {
+        if (Build.VERSION.SDK_INT < 29) {
+            logger.log(AppLogger.ERROR, "audio",
+                    "app media capture requires Android 10 (API 29)");
+            return;
+        }
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            logger.log(AppLogger.ERROR, "audio", "RECORD_AUDIO permission not granted");
+            return;
+        }
+        if (!ensureMediaProjection()) return;
+        try {
+            AudioPlaybackCaptureConfiguration captureConfig =
+                    new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                            .excludeUid(Process.myUid())
+                            .build();
+            AudioRecord record = null;
+            int channels = APP_CAPTURE_CHANNELS;
+            try {
+                record = buildPlaybackRecord(captureConfig, channels);
+            } catch (Throwable stereoError) {
+                logger.log(AppLogger.WARN, "audio",
+                        "stereo app capture unavailable, trying mono: " + stereoError);
+                channels = CAPTURE_CHANNELS;
+                record = buildPlaybackRecord(captureConfig, channels);
+            }
+            if (!startCaptureRecord(record, channels, "app-media", true)) {
+                record.release();
+            }
+        } catch (Throwable t) {
+            logger.log(AppLogger.ERROR, "audio", "app capture start failed: " + t);
+        }
+    }
+
+    private AudioRecord buildPlaybackRecord(
+            AudioPlaybackCaptureConfiguration captureConfig, int channels) {
+        int channelMask = channels == 1
+                ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
+        int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask,
+                AudioFormat.ENCODING_PCM_16BIT);
+        int buffer = Math.max(min, SAMPLE_RATE / 10 * channels * 2);
+        AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(channelMask)
+                .build();
+        return new AudioRecord.Builder()
+                .setAudioPlaybackCaptureConfig(captureConfig)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(buffer)
+                .build();
+    }
+
+    private boolean startCaptureRecord(AudioRecord record, int channels,
+                                       String source, boolean appAudio) {
+        if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED) {
+            logger.log(AppLogger.ERROR, "audio", "AudioRecord init failed source=" + source);
+            return false;
+        }
+        try {
+            record.startRecording();
+        } catch (Throwable t) {
+            logger.log(AppLogger.ERROR, "audio",
+                    "AudioRecord start failed source=" + source + ": " + t);
+            return false;
+        }
+        audioRecord = record;
+        captureIsAppAudio = appAudio;
+        if (appAudio) muteLocalMediaPlayback();
+        capturing = true;
+        try {
+            captureThread = new Thread(() -> captureLoop(record, channels),
+                    "mesh-audio-capture");
+            captureThread.start();
+        } catch (Throwable t) {
+            logger.log(AppLogger.ERROR, "audio",
+                    "capture thread start failed source=" + source + ": " + t);
+            capturing = false;
+            audioRecord = null;
+            if (captureIsAppAudio) {
+                captureIsAppAudio = false;
+                unmuteLocalMediaPlayback();
+            }
+            try {
+                record.stop();
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+        logger.log(AppLogger.INFO, "audio", "capture started source=" + source
+                + " rate=" + SAMPLE_RATE + " channels=" + channels
+                + " muted=" + localAudioMuted);
+        return true;
+    }
+
+    private void captureLoop(AudioRecord record, int channels) {
+        int framesPerRead = SAMPLE_RATE / 100;
+        short[] buf = new short[framesPerRead * channels];
+        long chunks = 0;
+        long totalFrames = 0;
+        while (capturing) {
+            int n;
+            try {
+                n = record.read(buf, 0, buf.length);
+            } catch (Throwable t) {
+                if (capturing) {
+                    logger.log(AppLogger.ERROR, "audio", "AudioRecord read failed: " + t);
+                    commands.add(new int[]{9, 0});
+                }
+                break;
+            }
+            if (n > 0) {
+                int frames = n / channels;
+                if (frames <= 0) continue;
+                int sampleCount = frames * channels;
+                short[] copy = Arrays.copyOf(buf, sampleCount);
+                captureQueue.add(new PcmChunk(copy, frames, channels,
+                        SAMPLE_RATE, nowUs()));
+                chunks++;
+                totalFrames += frames;
+                int chunkPeak = 0;
+                for (int i = 0; i < sampleCount; i++) {
+                    int v = Math.abs((int) copy[i]);
+                    if (v > chunkPeak) chunkPeak = v;
+                }
+                if (chunks <= 20 || (chunks % 500) == 0) {
+                    logger.log(AppLogger.DEBUG, "audio", String.format(Locale.US,
+                            "capture chunk=%d frames=%d total_frames=%d channels=%d peak=%d muted=%s",
+                            chunks, frames, totalFrames, channels, chunkPeak,
+                            localAudioMuted));
+                }
+            } else if (n < 0) {
+                if (capturing) {
+                    logger.log(AppLogger.WARN, "audio", "AudioRecord read error=" + n);
+                    commands.add(new int[]{9, 0});
+                }
+                break;
+            }
+        }
+    }
+
+    private boolean ensureMediaProjection() {
+        if (mediaProjection != null) return true;
+        if (projectionStopped) {
+            logger.log(AppLogger.WARN, "audio",
+                    "media projection stopped; restart engine to capture again");
+            return false;
+        }
+        if (projectionData == null) {
+            logger.log(AppLogger.ERROR, "audio",
+                    "missing media projection consent; start engine from app");
+            return false;
+        }
+        try {
+            MediaProjectionManager manager = (MediaProjectionManager)
+                    context.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (manager == null) {
+                logger.log(AppLogger.ERROR, "audio",
+                        "MediaProjectionManager unavailable");
+                return false;
+            }
+            mediaProjection = manager.getMediaProjection(
+                    projectionResultCode, projectionData);
+            if (mediaProjection == null) {
+                logger.log(AppLogger.ERROR, "audio",
+                        "media projection unavailable (consent denied or expired)");
+                return false;
+            }
+            mediaProjection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    if (projectionStopped) return;
+                    projectionStopped = true;
+                    logger.log(AppLogger.WARN, "audio",
+                            "media projection stopped by system/user");
+                    commands.add(new int[]{9, 0});
+                }
+            }, new Handler(Looper.getMainLooper()));
+            logger.log(AppLogger.INFO, "audio",
+                    "media projection active; app media capture ready");
+            return true;
+        } catch (Throwable t) {
+            logger.log(AppLogger.ERROR, "audio",
+                    "media projection setup failed: " + t);
+            return false;
+        }
+    }
+
+    private void releaseMediaProjection() {
+        projectionStopped = true;
+        MediaProjection projection = mediaProjection;
+        mediaProjection = null;
+        if (projection != null) {
+            try {
+                projection.stop();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void muteLocalMediaPlayback() {
+        if (localAudioMuted) return;
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                logger.log(AppLogger.WARN, "audio",
+                        "AudioManager unavailable; cannot mute local playback");
+                return;
+            }
+            savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_MUTE, 0);
+            localAudioMuted = true;
+            logger.log(AppLogger.INFO, "audio",
+                    "muted STREAM_MUSIC for app media routing (saved="
+                            + savedMusicVolume + ")");
+        } catch (Throwable t) {
+            logger.log(AppLogger.WARN, "audio",
+                    "local playback mute failed: " + t);
+        }
+    }
+
+    private void unmuteLocalMediaPlayback() {
+        if (!localAudioMuted) return;
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_UNMUTE, 0);
+                if (savedMusicVolume >= 0) {
+                    int min = Build.VERSION.SDK_INT >= 28
+                            ? am.getStreamMinVolume(AudioManager.STREAM_MUSIC) : 0;
+                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    int target = Math.max(min, Math.min(max, savedMusicVolume));
+                    if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != target) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+                    }
+                }
+            }
+            logger.log(AppLogger.INFO, "audio",
+                    "restored STREAM_MUSIC after app media routing");
+        } catch (Throwable t) {
+            logger.log(AppLogger.WARN, "audio",
+                    "local playback unmute failed: " + t);
+        } finally {
+            localAudioMuted = false;
+            savedMusicVolume = -1;
+        }
+    }
+
     private void stopCapture() {
         capturing = false;
-        Thread t = captureThread;
-        if (t != null) {
+        AudioRecord record = audioRecord;
+        if (record != null) {
             try {
-                t.join(500);
+                record.stop();
+            } catch (Throwable ignored) {
+            }
+        }
+        Thread t = captureThread;
+        captureThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try {
+                t.join(1000);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            captureThread = null;
         }
-        if (audioRecord != null) {
+        if (record != null) {
             try {
-                audioRecord.stop();
+                record.release();
             } catch (Throwable ignored) {
             }
-            audioRecord.release();
-            audioRecord = null;
             logger.log(AppLogger.INFO, "audio", "capture stopped");
+        }
+        if (audioRecord == record) audioRecord = null;
+        if (captureIsAppAudio) {
+            unmuteLocalMediaPlayback();
+            captureIsAppAudio = false;
         }
         captureQueue.clear();
     }
@@ -1702,6 +2000,7 @@ public final class EngineRunner implements Runnable {
 
     private void cleanup() {
         stopCapture();
+        releaseMediaProjection();
         stopPlaybackThread();
         if (nativeHandle != 0) {
             try {

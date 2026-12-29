@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use mesh_audio_core::{LogLevel, Role, State};
 
@@ -44,6 +45,7 @@ struct Shared {
     capture: Arc<Mutex<VecDeque<PcmChunk>>>,
     routing_enabled: Arc<AtomicBool>,
     virtual_input_node: String,
+    fallback_sink: String,
     manage_default_sink: bool,
     bt_endpoint: Mutex<Option<[u8; 6]>>,
     inner: Mutex<Inner>,
@@ -68,6 +70,7 @@ struct Inner {
     playback_epoch: Arc<AtomicU32>,
     last_error: Option<String>,
     output_target: String,
+    output_target_index: String,
 }
 
 #[repr(C)]
@@ -110,6 +113,7 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
     fn mesh_pw_set_bt_active(handle: *mut c_void, active: c_int);
+    fn mesh_pw_bt_ready(handle: *mut c_void) -> c_int;
     fn mesh_pw_set_bt_target(
         handle: *mut c_void,
         target: *const c_char,
@@ -157,11 +161,20 @@ fn bt_sink_prefix(endpoint: [u8; 6]) -> String {
     )
 }
 
-fn find_bt_sink(endpoint: [u8; 6]) -> Option<String> {
+fn find_bt_sink(sinks: &HashMap<String, String>, endpoint: [u8; 6]) -> Option<(String, String)> {
     let prefix = bt_sink_prefix(endpoint);
-    list_sink_names()
-        .into_values()
-        .find(|name| name == &prefix || name.starts_with(&format!("{prefix}.")))
+    sinks
+        .iter()
+        .find(|(_, name)| *name == &prefix || name.starts_with(&format!("{prefix}.")))
+        .map(|(index, name)| (name.clone(), index.clone()))
+}
+
+fn find_sink_index(sinks: &HashMap<String, String>, name: &str) -> String {
+    sinks
+        .iter()
+        .find(|(_, sink_name)| sink_name.as_str() == name)
+        .map(|(index, _)| index.clone())
+        .unwrap_or_default()
 }
 
 fn query_default_sink() -> Option<String> {
@@ -174,7 +187,7 @@ fn query_default_sink() -> Option<String> {
         return None;
     }
     let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if name.is_empty() {
+    if name.is_empty() || name == "@DEFAULT_SINK@" {
         None
     } else {
         Some(name)
@@ -392,25 +405,33 @@ fn take_managed_default(logger: &Logger, virtual_node: &str, fallback: &str, inn
     }
 }
 
-fn route_gateway_apps(logger: &Logger, target: &str, inner: &mut Inner) {
-    if inner.gateway_app_sink.as_deref() == Some(target) {
+fn route_gateway_apps(logger: &Logger, target: &str, fallback: &str, inner: &mut Inner) {
+    let current = query_default_sink();
+    if inner.gateway_app_sink.as_deref() == Some(target) && current.as_deref() == Some(target) {
         return;
     }
-    let current = query_default_sink();
     if inner.restore_default_sink.is_none() {
-        inner.restore_default_sink = current.clone().or_else(|| Some(target.to_string()));
+        inner.restore_default_sink = current
+            .as_deref()
+            .filter(|name| !name.starts_with("mesh-audio-"))
+            .map(str::to_string)
+            .or_else(|| (!fallback.is_empty()).then(|| fallback.to_string()));
     }
     inner.default_sink_taken = false;
-    if current.as_deref() != Some(target) {
+    let mut applied = current.as_deref() == Some(target);
+    if !applied {
         match set_default_sink(target) {
-            Ok(()) => logger.log(
-                LogLevel::Info,
-                "audio",
-                &format!(
-                    "default sink switched to {target} for gateway playback (was {})",
-                    current.as_deref().unwrap_or("unknown")
-                ),
-            ),
+            Ok(()) => {
+                logger.log(
+                    LogLevel::Info,
+                    "audio",
+                    &format!(
+                        "default sink switched to {target} for gateway playback (was {})",
+                        current.as_deref().unwrap_or("unknown")
+                    ),
+                );
+                applied = true;
+            }
             Err(e) => logger.log(
                 LogLevel::Warn,
                 "audio",
@@ -418,8 +439,12 @@ fn route_gateway_apps(logger: &Logger, target: &str, inner: &mut Inner) {
             ),
         }
     }
-    move_app_streams_to(logger, target, inner);
-    inner.gateway_app_sink = Some(target.to_string());
+    if applied {
+        move_app_streams_to(logger, target, inner);
+        inner.gateway_app_sink = Some(target.to_string());
+    } else {
+        inner.gateway_app_sink = None;
+    }
 }
 
 fn restore_managed_default(logger: &Logger, virtual_node: &str, inner: &mut Inner) {
@@ -469,9 +494,19 @@ impl AudioPipeline {
         let mut manage_default_sink = config.driver == "pipewire"
             && !prefix.is_empty()
             && !prefix.chars().any(|c| c.is_whitespace());
+        let mut restore_stale_default: Option<String> = None;
+        let mut fallback_sink = String::new();
         if manage_default_sink {
             if config.bt_sink.is_empty() || config.bt_sink == "@DEFAULT_SINK@" {
-                match query_default_sink() {
+                let mut resolved = query_default_sink();
+                for _ in 0..10 {
+                    if resolved.is_some() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                    resolved = query_default_sink();
+                }
+                match resolved {
                     Some(sink) => config.bt_sink = sink,
                     None => {
                         logger.log(
@@ -493,7 +528,8 @@ impl AudioPipeline {
                             virtual_input_node, fallback
                         ),
                     );
-                    config.bt_sink = fallback;
+                    config.bt_sink = fallback.clone();
+                    restore_stale_default = Some(fallback);
                 } else {
                     logger.log(
                         LogLevel::Warn,
@@ -511,6 +547,14 @@ impl AudioPipeline {
                 );
                 manage_default_sink = false;
             }
+            if !config.bt_sink.is_empty()
+                && !config.bt_sink.starts_with("mesh-audio-")
+                && !config.bt_sink.starts_with("bluez_")
+            {
+                fallback_sink = config.bt_sink.clone();
+            } else if let Some(fallback) = fallback_output_sink(&virtual_input_node) {
+                fallback_sink = fallback;
+            }
         }
         Self {
             shared: Arc::new(Shared {
@@ -519,6 +563,7 @@ impl AudioPipeline {
                 capture: Arc::new(Mutex::new(VecDeque::new())),
                 routing_enabled: Arc::new(AtomicBool::new(true)),
                 virtual_input_node,
+                fallback_sink,
                 manage_default_sink,
                 bt_endpoint: Mutex::new(None),
                 inner: Mutex::new(Inner {
@@ -534,12 +579,13 @@ impl AudioPipeline {
                     capture_enabled: false,
                     output_enabled: false,
                     default_sink_taken: false,
-                    restore_default_sink: None,
+                    restore_default_sink: restore_stale_default,
                     gateway_app_sink: None,
                     moved_sink_inputs: Vec::new(),
                     playback_epoch: Arc::new(AtomicU32::new(0)),
                     last_error: None,
                     output_target: config.bt_sink.clone(),
+                    output_target_index: String::new(),
                 }),
             }),
         }
@@ -614,19 +660,42 @@ impl AudioPipeline {
             Ok(g) => g,
             Err(_) => return,
         };
-        let base = self.shared.config.bt_sink.clone();
-        let desired = if inner.role == Role::Gateway {
-            endpoint
-                .and_then(find_bt_sink)
-                .unwrap_or_else(|| base.clone())
+        let base = if !self.shared.fallback_sink.is_empty() {
+            self.shared.fallback_sink.clone()
         } else {
-            base
+            self.shared.config.bt_sink.clone()
         };
-        if desired != inner.output_target {
+        let sinks = list_sink_names();
+        let (desired, desired_index) = if inner.role == Role::Gateway {
+            endpoint
+                .and_then(|ep| find_bt_sink(&sinks, ep))
+                .unwrap_or_else(|| (base.clone(), find_sink_index(&sinks, &base)))
+        } else {
+            (base.clone(), find_sink_index(&sinks, &base))
+        };
+        if desired.starts_with("mesh-audio-") || desired == "@DEFAULT_SINK@" || desired.is_empty() {
+            return;
+        }
+        let need_recreate = inner.role == Role::Gateway
+            && inner.output_enabled
+            && inner
+                .pw
+                .as_ref()
+                .map(|pw| unsafe { mesh_pw_bt_ready(pw.raw) } == 0)
+                .unwrap_or(false);
+        let target_changed = desired != inner.output_target
+            || (!desired_index.is_empty() && desired_index != inner.output_target_index);
+        if target_changed || need_recreate {
             let Some(pw) = inner.pw.as_ref() else {
                 inner.output_target = desired.clone();
+                inner.output_target_index = desired_index;
                 if inner.role == Role::Gateway && self.shared.manage_default_sink {
-                    route_gateway_apps(&self.shared.logger, &desired, &mut inner);
+                    route_gateway_apps(
+                        &self.shared.logger,
+                        &desired,
+                        &self.shared.fallback_sink,
+                        &mut inner,
+                    );
                 }
                 return;
             };
@@ -640,18 +709,31 @@ impl AudioPipeline {
             };
             if rc == 0 {
                 let previous = std::mem::replace(&mut inner.output_target, desired);
-                self.shared.logger.log(
-                    LogLevel::Info,
-                    "audio",
-                    &format!(
-                        "output target switched {} -> {}",
-                        previous, inner.output_target
-                    ),
-                );
+                inner.output_target_index = desired_index;
+                if target_changed {
+                    self.shared.logger.log(
+                        LogLevel::Info,
+                        "audio",
+                        &format!(
+                            "output target switched {} -> {}",
+                            previous, inner.output_target
+                        ),
+                    );
+                } else {
+                    self.shared.logger.log(
+                        LogLevel::Debug,
+                        "audio",
+                        &format!("playback stream recreated target={}", inner.output_target),
+                    );
+                }
             } else {
                 let msg = c_err(&err);
                 self.shared.logger.log(
-                    LogLevel::Error,
+                    if target_changed {
+                        LogLevel::Error
+                    } else {
+                        LogLevel::Debug
+                    },
                     "audio",
                     &format!("failed to switch output target to {desired}: {msg}"),
                 );
@@ -660,7 +742,12 @@ impl AudioPipeline {
         }
         if inner.role == Role::Gateway && self.shared.manage_default_sink {
             let target = inner.output_target.clone();
-            route_gateway_apps(&self.shared.logger, &target, &mut inner);
+            route_gateway_apps(
+                &self.shared.logger,
+                &target,
+                &self.shared.fallback_sink,
+                &mut inner,
+            );
         }
     }
 
@@ -759,7 +846,7 @@ impl AudioPipeline {
                 take_managed_default(
                     &self.shared.logger,
                     &self.shared.virtual_input_node,
-                    &self.shared.config.bt_sink,
+                    &self.shared.fallback_sink,
                     &mut inner,
                 );
             } else {

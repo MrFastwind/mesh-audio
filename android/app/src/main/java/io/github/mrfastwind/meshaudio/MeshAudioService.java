@@ -37,6 +37,8 @@ public final class MeshAudioService extends Service {
     public static final String ACTION_PLAYER_PREVIOUS = "io.github.mrfastwind.meshaudio.action.PLAYER_PREVIOUS";
     public static final String ACTION_PROMOTE = "io.github.mrfastwind.meshaudio.action.PROMOTE";
     public static final String EXTRA_CONFIG = "engine_config";
+    public static final String EXTRA_PROJECTION_RESULT_CODE = "projection_result_code";
+    public static final String EXTRA_PROJECTION_DATA = "projection_data";
 
     private static final String CHANNEL_ID = "mesh_audio_engine";
     private static final int NOTIFICATION_ID = 47101;
@@ -58,9 +60,18 @@ public final class MeshAudioService extends Service {
     private AppLogger logger;
 
     public static void start(Context context, EngineRunner.Config cfg) {
+        start(context, cfg, 0, null);
+    }
+
+    public static void start(Context context, EngineRunner.Config cfg,
+                             int projectionResultCode, Intent projectionData) {
         Intent intent = new Intent(context, MeshAudioService.class)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_CONFIG, cfg);
+        if (projectionData != null) {
+            intent.putExtra(EXTRA_PROJECTION_RESULT_CODE, projectionResultCode);
+            intent.putExtra(EXTRA_PROJECTION_DATA, projectionData);
+        }
         if (Build.VERSION.SDK_INT >= 26) {
             context.startForegroundService(intent);
         } else {
@@ -139,9 +150,31 @@ public final class MeshAudioService extends Service {
         }
         if (cfg == null) {
             cfg = loadConfigFromPrefs();
+            if (cfg != null && cfg.captureAppAudio) {
+                cfg.captureAppAudio = false;
+                logger.log(AppLogger.WARN, "service",
+                        "app media capture requires fresh user consent; start from app");
+            }
+        }
+        int projectionResultCode = 0;
+        Intent projectionData = null;
+        if (intent != null) {
+            projectionResultCode = intent.getIntExtra(
+                    EXTRA_PROJECTION_RESULT_CODE, 0);
+            if (Build.VERSION.SDK_INT >= 33) {
+                projectionData = intent.getParcelableExtra(
+                        EXTRA_PROJECTION_DATA, Intent.class);
+            } else {
+                projectionData = intent.getParcelableExtra(EXTRA_PROJECTION_DATA);
+            }
+        }
+        if (cfg != null && cfg.captureAppAudio && projectionData == null) {
+            logger.log(AppLogger.WARN, "service",
+                    "app media capture requested without projection consent; disabling");
+            cfg.captureAppAudio = false;
         }
         if (cfg != null) {
-            startEngine(cfg);
+            startEngine(cfg, projectionResultCode, projectionData);
         } else if (runner == null) {
             stopEngineInternal(true);
             return START_NOT_STICKY;
@@ -160,6 +193,11 @@ public final class MeshAudioService extends Service {
     }
 
     private void startEngine(EngineRunner.Config cfg) {
+        startEngine(cfg, 0, null);
+    }
+
+    private void startEngine(EngineRunner.Config cfg,
+                             int projectionResultCode, Intent projectionData) {
         if (runner != null) {
             runner.stop();
             runner = null;
@@ -168,6 +206,10 @@ public final class MeshAudioService extends Service {
         int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
         if (cfg.captureMic && Build.VERSION.SDK_INT >= 30) {
             types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        }
+        if (cfg.captureAppAudio && projectionData != null
+                && Build.VERSION.SDK_INT >= 29) {
+            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
         }
         startForegroundCompat(types, buildNotification("Starting", "MeshAudio starting"));
         acquireRuntimeLocks();
@@ -184,9 +226,10 @@ public final class MeshAudioService extends Service {
                 }
                 updateNotification(status);
             });
-        });
+        }, projectionResultCode, projectionData);
         runner.start();
-        logger.log(AppLogger.INFO, "service", "engine started in foreground service");
+        logger.log(AppLogger.INFO, "service", "engine started in foreground service"
+                + (cfg.captureAppAudio ? " with app media capture" : ""));
     }
 
     private void stopEngineInternal(boolean stopSelf) {
@@ -408,6 +451,7 @@ public final class MeshAudioService extends Service {
             cfg.dwellMs = Integer.parseInt(prefs.getString("dwellMs", "3000"));
             cfg.cooldownMs = Integer.parseInt(prefs.getString("cooldownMs", "30000"));
             cfg.captureMic = prefs.getBoolean("captureMic", false);
+            cfg.captureAppAudio = prefs.getBoolean("captureAppAudio", false);
             cfg.playback = prefs.getBoolean("playback", true);
             cfg.logLevel = prefs.getInt("logLevel", AppLogger.DEBUG);
             return cfg;

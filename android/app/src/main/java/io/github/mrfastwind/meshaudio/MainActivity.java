@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -39,6 +40,7 @@ import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 100;
+    private static final int REQ_MEDIA_PROJECTION = 101;
     private static final String PREFS = "mesh_audio";
     private static final String[] LOG_LEVELS = {"ERROR", "WARN", "INFO", "DEBUG", "TRACE"};
 
@@ -68,6 +70,7 @@ public final class MainActivity extends Activity {
     private MeshAudioService service;
     private boolean serviceBound = false;
     private EngineRunner.Config pendingConfig;
+    private EngineRunner.Config pendingProjectionConfig;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -124,6 +127,7 @@ public final class MainActivity extends Activity {
                     .putString("dwellMs", "3000")
                     .putString("cooldownMs", "30000")
                     .putBoolean("captureMic", false)
+                    .putBoolean("captureAppAudio", false)
                     .putBoolean("playback", true)
                     .putInt("logLevel", AppLogger.DEBUG)
                     .putBoolean("showUnpaired", true)
@@ -154,6 +158,13 @@ public final class MainActivity extends Activity {
             cfg.dwellMs = Integer.parseInt(prefs.getString("dwellMs", "3000"));
             cfg.cooldownMs = Integer.parseInt(prefs.getString("cooldownMs", "30000"));
             cfg.captureMic = prefs.getBoolean("captureMic", false);
+            cfg.captureAppAudio = prefs.getBoolean("captureAppAudio", false);
+            if (cfg.captureAppAudio && Build.VERSION.SDK_INT < 29) {
+                logger.log(AppLogger.WARN, "ui",
+                        "app media capture requires Android 10; disabled");
+                cfg.captureAppAudio = false;
+            }
+            if (cfg.captureAppAudio) cfg.captureMic = false;
             cfg.playback = prefs.getBoolean("playback", true);
             cfg.logLevel = prefs.getInt("logLevel", AppLogger.DEBUG);
             return cfg;
@@ -170,7 +181,7 @@ public final class MainActivity extends Activity {
             return;
         }
         List<String> needed = new ArrayList<>();
-        if (cfg.captureMic
+        if ((cfg.captureMic || cfg.captureAppAudio)
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.RECORD_AUDIO);
@@ -190,13 +201,56 @@ public final class MainActivity extends Activity {
             requestPermissions(needed.toArray(new String[0]), REQ_PERMISSIONS);
             return;
         }
+        startWithProjectionIfNeeded(cfg);
+    }
+
+    private void startWithProjectionIfNeeded(EngineRunner.Config cfg) {
+        if (cfg.captureAppAudio && Build.VERSION.SDK_INT >= 29) {
+            MediaProjectionManager manager = (MediaProjectionManager)
+                    getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (manager == null) {
+                logger.log(AppLogger.ERROR, "ui",
+                        "MediaProjectionManager unavailable");
+                toast("Device media capture unavailable");
+                return;
+            }
+            pendingProjectionConfig = cfg;
+            logger.log(AppLogger.INFO, "ui",
+                    "requesting media projection consent for app audio");
+            startActivityForResult(manager.createScreenCaptureIntent(),
+                    REQ_MEDIA_PROJECTION);
+            return;
+        }
         startEngine(cfg);
     }
 
     private void startEngine(EngineRunner.Config cfg) {
+        startEngine(cfg, 0, null);
+    }
+
+    private void startEngine(EngineRunner.Config cfg,
+                             int projectionResultCode, Intent projectionData) {
         logger.setMinLevel(cfg.logLevel);
-        MeshAudioService.start(this, cfg);
-        logger.log(AppLogger.INFO, "ui", "start requested (foreground service)");
+        MeshAudioService.start(this, cfg, projectionResultCode, projectionData);
+        logger.log(AppLogger.INFO, "ui", "start requested (foreground service)"
+                + (cfg.captureAppAudio ? " with app media capture" : ""));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_MEDIA_PROJECTION) return;
+        EngineRunner.Config cfg = pendingProjectionConfig;
+        pendingProjectionConfig = null;
+        if (cfg == null) return;
+        if (resultCode == RESULT_OK && data != null) {
+            logger.log(AppLogger.INFO, "ui", "media projection consent granted");
+            startEngine(cfg, resultCode, data);
+        } else {
+            logger.log(AppLogger.WARN, "ui",
+                    "media projection consent denied result=" + resultCode);
+            toast("Device media permission denied");
+        }
     }
 
     @Override
@@ -212,7 +266,7 @@ public final class MainActivity extends Activity {
                 logger.log(granted ? AppLogger.INFO : AppLogger.WARN, "ui",
                         "permission " + permissions[i] + " granted=" + granted);
             }
-            startEngine(cfg);
+            startWithProjectionIfNeeded(cfg);
         }
     }
 
@@ -396,6 +450,7 @@ public final class MainActivity extends Activity {
         EditText editDwell = view.findViewById(R.id.editDwell);
         EditText editCooldown = view.findViewById(R.id.editCooldown);
         CheckBox checkCaptureMic = view.findViewById(R.id.checkCaptureMic);
+        CheckBox checkCaptureAppAudio = view.findViewById(R.id.checkCaptureAppAudio);
         CheckBox checkPlayback = view.findViewById(R.id.checkPlayback);
         Spinner spinnerLogLevel = view.findViewById(R.id.spinnerLogLevel);
         TextView txtAboutTitle = view.findViewById(R.id.txtAboutTitle);
@@ -424,6 +479,25 @@ public final class MainActivity extends Activity {
         editDwell.setText(prefs.getString("dwellMs", "3000"));
         editCooldown.setText(prefs.getString("cooldownMs", "30000"));
         checkCaptureMic.setChecked(prefs.getBoolean("captureMic", false));
+        boolean appMediaSupported = Build.VERSION.SDK_INT >= 29;
+        checkCaptureAppAudio.setEnabled(appMediaSupported);
+        if (!appMediaSupported) {
+            checkCaptureAppAudio.setText("Route app media (requires Android 10+)");
+            checkCaptureAppAudio.setChecked(false);
+        } else {
+            checkCaptureAppAudio.setChecked(prefs.getBoolean("captureAppAudio", false));
+        }
+        if (checkCaptureAppAudio.isChecked()) checkCaptureMic.setChecked(false);
+        checkCaptureMic.setOnCheckedChangeListener((button, checked) -> {
+            if (checked && checkCaptureAppAudio.isChecked()) {
+                checkCaptureAppAudio.setChecked(false);
+            }
+        });
+        checkCaptureAppAudio.setOnCheckedChangeListener((button, checked) -> {
+            if (checked && checkCaptureMic.isChecked()) {
+                checkCaptureMic.setChecked(false);
+            }
+        });
         checkPlayback.setChecked(prefs.getBoolean("playback", true));
         spinnerLogLevel.setSelection(Math.max(0, Math.min(4,
                 prefs.getInt("logLevel", AppLogger.DEBUG))));
@@ -471,7 +545,12 @@ public final class MainActivity extends Activity {
                                 .putString("marginPct", String.valueOf(margin))
                                 .putString("dwellMs", String.valueOf(dwell))
                                 .putString("cooldownMs", String.valueOf(cooldown))
-                                .putBoolean("captureMic", checkCaptureMic.isChecked())
+                                .putBoolean("captureMic",
+                                        checkCaptureMic.isChecked()
+                                                && !checkCaptureAppAudio.isChecked())
+                                .putBoolean("captureAppAudio",
+                                        appMediaSupported
+                                                && checkCaptureAppAudio.isChecked())
                                 .putBoolean("playback", checkPlayback.isChecked())
                                 .putBoolean("autoStart", checkAutoStart.isChecked())
                                 .putInt("logLevel", spinnerLogLevel.getSelectedItemPosition())

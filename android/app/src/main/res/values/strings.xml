@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MeshAudio</string>
-    <string name="app_version">0.1.0</string>
+    <string name="app_version">0.1.2</string>
     <string name="about_author">Author: MrFastwind</string>
     <string name="about_source">https://github.com/MrFastwind/mesh-audio</string>
     <string name="about_license">License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)</string>

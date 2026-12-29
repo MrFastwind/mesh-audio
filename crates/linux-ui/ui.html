@@ -123,7 +123,7 @@
   .status-gateway strong { color:#fbbf24; }
   .status-right { display:flex; align-items:center; gap:8px; }
   .indicator { width:9px; height:9px; border-radius:50%; background:#64748b; }
-  .indicator.online { background:#34d399; animation:pulse 2s infinite; }
+  .indicator.online { background:#34d399; }
   .indicator.off { background:#f59e0b; }
   .indicator-label { font-weight:600; color:#cbd5e1; }
   .mode-pill { font-family:ui-monospace,monospace; font-size:11px; padding:2px 7px; border-radius:6px; border:1px solid rgba(20,184,166,.3); background:rgba(20,184,166,.14); color:#2dd4bf; }
@@ -133,9 +133,7 @@
   .toast { border:1px solid var(--border); background:rgba(18,23,33,.95); border-radius:10px; padding:9px 13px; font-size:12px; font-weight:500; box-shadow:0 8px 24px rgba(0,0,0,.35); transition:.2s; }
   .toast.success { border-color:rgba(16,185,129,.45); color:#a7f3d0; }
   .toast.warn { border-color:rgba(245,158,11,.45); color:#fde68a; }
-  @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.45;transform:scale(.92)} }
-  @keyframes dash { to { stroke-dashoffset:-24; } }
-  .flow { stroke-dasharray:6 6; animation:dash 1s linear infinite; }
+  .flow { stroke-dasharray:6 6; }
   @media (max-width:850px) {
     main { grid-template-columns:1fr; grid-auto-rows:auto; overflow-y:auto; }
     .panel.peers-panel { min-height:190px; max-height:45vh; }
@@ -252,7 +250,7 @@
       <button id="about-close" class="icon-btn" type="button" title="Close">✕</button>
     </div>
     <div class="about-body">
-      <div><strong>MeshAudio</strong> <span id="about-version">0.1.0</span></div>
+      <div><strong>MeshAudio</strong> <span id="about-version">0.1.2</span></div>
       <div>Distributed local-network audio routing and Bluetooth gateway.</div>
       <div>Author: <strong>MrFastwind</strong></div>
       <div>Source: <a href="https://github.com/MrFastwind/mesh-audio" target="_blank" rel="noopener">github.com/MrFastwind/mesh-audio</a></div>
@@ -269,7 +267,8 @@
 <script>
 const S = {
   connected:false, status:{}, peers:[], logs:[], tab:'GRAPH',
-  pending:false, localLoaded:false, dialogPeerId:null
+  pending:false, localLoaded:false, dialogPeerId:null,
+  raw:{ status:null, peers:null, logs:null }, peerKey:'', logKey:''
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -367,6 +366,23 @@ function parseLogs(raw) {
   }
   return out;
 }
+function latencyLabel(n) {
+  return (!n.latencyUs || n.latencyUs === 0) ? '0ms' :
+    (n.latencyUs === 0xFFFFFFFF || n.latencyUs >= 0xFFFFFF00 ? '--' : (n.latencyUs/1000).toFixed(1)+'ms');
+}
+function peerViewKey(peers) {
+  return peers.map(p => [p.id, p.name, p.trusted ? 1 : 0, p.join ? 1 : 0,
+    p.pairingOut ? 1 : 0, p.btCapable ? 1 : 0, p.quality, p.role, p.state,
+    p.ip, p.controlPort, p.audioPort, p.online ? 1 : 0].join('\t')).join('\n');
+}
+function updatePeerLatency() {
+  const list = $('peer-list');
+  if (!list) return;
+  for (const n of nodeList()) {
+    const el = list.querySelector(`.peer-latency[data-id="${n.id}"]`);
+    if (el) el.textContent = latencyLabel(n);
+  }
+}
 function nodeList() {
   const st = S.status, nodes = [];
   if (!S.connected) return nodes;
@@ -422,8 +438,6 @@ function render() {
       const card = document.createElement('div');
       card.className = 'peer-card' + (n.isGateway ? ' gateway' : '');
       const dotCls = n.isGateway ? 'gateway' : (n.online ? 'online' : '');
-      const latency = (!n.latencyUs || n.latencyUs === 0) ? '0ms' :
-        (n.latencyUs === 0xFFFFFFFF || n.latencyUs >= 0xFFFFFF00 ? '--' : (n.latencyUs/1000).toFixed(1)+'ms');
       const tagText = n.isGateway ? 'Gateway' : (n.tag || (n.trusted ? 'Output' : 'Unpaired'));
       let actions = '';
       if (!n.isGateway && n.online) {
@@ -435,7 +449,7 @@ function render() {
       card.innerHTML = `<div class="peer-main"><span class="peer-dot ${dotCls}"></span><div style="min-width:0">
         <div class="peer-name-row"><span class="peer-name">${esc(n.name)}</span>
         <span class="tag ${n.isGateway?'gateway':''}">${esc(tagText)}</span></div>
-        <div class="peer-meta">${esc(n.ip)} • ${esc(latency)}</div></div></div>
+        <div class="peer-meta">${esc(n.ip)} • <span class="peer-latency" data-id="${n.id}">${esc(latencyLabel(n))}</span></div></div></div>
         <div class="peer-actions">${actions}</div>`;
       card.addEventListener('click', () => openPeerDialog(n.id));
       list.appendChild(card);
@@ -622,6 +636,9 @@ function renderPeerDialog(nodes, gateway) {
 
 function renderLogs() {
   const filter = $('log-filter').value;
+  const key = filter + '\n' + (S.raw.logs || '');
+  if (S.logKey === key) return;
+  S.logKey = key;
   const out = $('log-output'); out.innerHTML = '';
   const rows = S.logs.filter(l => filter === 'ALL' || l.level === filter ||
     (filter === 'INFO' && ['ERROR','WARN','INFO'].includes(l.level)) ||
@@ -639,10 +656,22 @@ function renderLogs() {
   out.scrollTop = out.scrollHeight;
 }
 function applyData(statusRaw, peersRaw, logsRaw) {
+  const changedStatus = statusRaw !== S.raw.status;
+  const changedPeers = peersRaw !== S.raw.peers;
+  const changedLogs = logsRaw !== S.raw.logs;
+  S.raw = { status:statusRaw, peers:peersRaw, logs:logsRaw };
   S.connected = !!(statusRaw && statusRaw.trim());
+  if (!changedStatus && !changedPeers && !changedLogs) return;
+  const prevPeerKey = S.peerKey;
   S.status = parseStatus(statusRaw);
   S.peers = parsePeers(peersRaw);
   S.logs = parseLogs(logsRaw);
+  const peerKey = peerViewKey(S.peers);
+  S.peerKey = peerKey;
+  if (!changedStatus && !changedLogs && changedPeers && peerKey === prevPeerKey) {
+    updatePeerLatency();
+    return;
+  }
   render();
 }
 window.edgebtApply = function(statusRaw, peersRaw, logsRaw) { S.pending = false; applyData(statusRaw, peersRaw, logsRaw); };

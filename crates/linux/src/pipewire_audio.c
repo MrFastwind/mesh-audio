@@ -56,10 +56,11 @@ static size_t ring_write(Ring *r, const int16_t *src, size_t n) {
         if (skip > used) skip = used;
         r->read += skip;
     }
+    size_t base = r->write;
     for (size_t i = 0; i < n; i++) {
-        r->data[(r->write + i) % r->cap] = src[i];
-        r->write++;
+        r->data[(base + i) % r->cap] = src[i];
     }
+    r->write += n;
     pthread_mutex_unlock(&r->lock);
     return n;
 }
@@ -94,6 +95,7 @@ struct MeshPw {
     int rate;
     int channels;
     int bt_active;
+    volatile int bt_ready;
     char bt_name[256];
     Ring mon_ring;
     Ring bt_ring;
@@ -163,8 +165,13 @@ static void process_stream(void *data) {
 
 static void state_changed(void *data, enum pw_stream_state old,
                           enum pw_stream_state state, const char *error) {
-    (void)data;
+    StreamCtx *ctx = (StreamCtx *)data;
     (void)old;
+    if (ctx && ctx->pw && ctx->kind == 2) {
+        int ready = state == PW_STREAM_STATE_PAUSED
+                 || state == PW_STREAM_STATE_STREAMING;
+        __atomic_store_n(&ctx->pw->bt_ready, ready, __ATOMIC_RELAXED);
+    }
     if (state == PW_STREAM_STATE_ERROR && error) {
         /* Callback is informational; errors are reported by stream state. */
         (void)error;
@@ -417,6 +424,7 @@ int mesh_pw_set_bt_target(void *handle, const char *target,
     }
     pw_thread_loop_lock(pw->loop);
     int was_active = pw->bt_active;
+    __atomic_store_n(&pw->bt_ready, 0, __ATOMIC_RELAXED);
     destroy_stream(&pw->bt);
     int rc = make_stream(pw, &pw->bt, 2, pw->bt_name, "MeshAudio Playback",
                          "Stream/Output/Audio", PW_DIRECTION_OUTPUT, 0, 1,
@@ -428,6 +436,12 @@ int mesh_pw_set_bt_target(void *handle, const char *target,
     pw_thread_loop_unlock(pw->loop);
     if (rc == 0) logmsg(pw, 2, "pipewire playback target updated");
     return rc;
+}
+
+int mesh_pw_bt_ready(void *handle) {
+    MeshPw *pw = (MeshPw *)handle;
+    if (!pw) return 0;
+    return __atomic_load_n(&pw->bt_ready, __ATOMIC_RELAXED);
 }
 
 void mesh_pw_set_bt_active(void *handle, int active) {

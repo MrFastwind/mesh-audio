@@ -20,6 +20,14 @@ make update            # rebuild and reinstall all targets
 make uninstall         # remove Linux binaries + adb uninstall app
 ```
 
+Windows release cross-build from Linux (MSVC target via `cargo-xwin`):
+
+```sh
+cargo install cargo-xwin --locked
+make windows-check
+make package-windows WINDOWS_CROSS=1
+```
+
 See `.opencode/skills/mesh-audio-build/SKILL.md` for toolchain env, per-target commands, and log paths.
 
 Core C ABI header: `include/mesh_audio.h`.
@@ -47,15 +55,18 @@ mesh-audio-linux --device-id 1 --audio-driver pipewire --virtual-audio mesh-audi
 ```
 
 This creates owned PipeWire nodes `<prefix>-in` (Audio/Sink, capture) and
-`<prefix>-out` (Audio/Source, program listen), plus a playback stream to the
-resolved `--pulse-sink`. While routing is active as candidate, existing app
-streams and the default sink move to `<prefix>-in` so local system audio is
-captured for uplink. When local device is gateway, the default sink, app
-streams, and MeshAudio playback stream target the connected Bluetooth sink
-(auto-detected under `--bt-driver auto`, or from shared `BT_INFO` after
-promotion), falling back to the resolved physical/default sink. On routing OFF,
-Down, or shutdown, moved streams and the default sink are restored. Nodes are removed on
-Down/shutdown. `--audio-driver pulse` remains as a legacy CLI fallback for tests.
+`<prefix>-out` (Audio/Source, virtual mic/program source), plus a normal
+application playback stream targeting the resolved `--pulse-sink`. While
+routing is active as candidate, existing app streams and the default sink move
+to `<prefix>-in` so local system audio is captured for uplink. When local
+device is gateway, the default sink, app streams, and MeshAudio playback stream
+target the connected Bluetooth sink (auto-detected under `--bt-driver auto`,
+or from shared `BT_INFO` after promotion), falling back to the resolved
+physical/default sink. Gateway playback retries default-sink changes and
+recreates the playback stream if the output sink disappears or reconnects.
+On routing OFF, Down, or shutdown, moved streams and the default sink are
+restored. Nodes are removed on Down/shutdown. `--audio-driver pulse` remains as
+a legacy CLI fallback for tests.
 
 ## Discovery, pairing, gateway control
 
@@ -84,6 +95,15 @@ fresh install; old `com.edgebt.app` paired devices are not migrated.
 About/version/AGPLv3 source link/disclaimer are in Settings and the shared dashboard About modal.
 Logs: in-app log view, `Share log`, logcat tag `MeshAudio`, and
 `/sdcard/Android/data/io.github.mrfastwind.meshaudio/files/logs/mesh-audio.log`.
+
+Audio capture Settings supports **Capture microphone** and, on Android 10+
+(API 29+), **Route app media**. App-media routing uses Android
+`AudioPlaybackCapture` with per-session `MediaProjection` consent and mutes
+local `STREAM_MUSIC` while streaming to the gateway; volume is restored on stop,
+routing OFF, gateway role change, or projection stop. Capture covers media/game
+audio from apps that allow playback capture; DRM, notifications, calls, and
+opt-out apps are not captured. On Android 9 and older only microphone capture
+is available.
 
 ## Windows
 
@@ -174,15 +194,21 @@ Prev, Promote), wake/Wi-Fi locks, and logs to rotating app log + logcat `MeshAud
 
 ## Release automation
 
-GitHub Actions workflows:
+GitHub/Gitea Actions workflows (all jobs use `ubuntu-24.04` Linux runners):
 - `.github/workflows/ci.yml` runs on `main` pushes/PRs: Linux test/build,
-  Android APK build, Windows build.
+  Android APK build, and Windows `cargo check` + MSVC cross-build with
+  `cargo-xwin` (no Windows runner required).
 - `.github/workflows/release.yml` runs on tags `v*` or manual dispatch: builds
-  Linux `.tar.gz`, Android APK, Windows `.zip`, and publishes a GitHub Release.
-- Linux package: `make package-linux`.
-- Android signing optional GitHub secrets: `ANDROID_KEYSTORE_BASE64`,
+  Linux `.tar.gz`, Android APK, and Windows `.zip` on one Linux runner and
+  publishes the release. `scripts/setup-android-sdk.sh` provisions the Android
+  SDK/NDK when the runner lacks it.
+- Linux package: `make package-linux`; Windows package:
+  `make package-windows WINDOWS_CROSS=1`.
+- Android signing optional GitHub/Gitea secrets: `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`;
   without them workflow attaches a debug-signed installable APK.
+- Windows cross-build from Linux is compile/package-checked only; runtime audio
+  and Bluetooth behavior is still validated on Windows.
 
 ## Filing issues and CI policy
 
